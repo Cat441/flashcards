@@ -136,6 +136,10 @@ The `worker/` directory still holds the upstream Cloudflare Worker (Access JWT c
 content API, UserState Durable Object). This fork does not deploy it, and it is slated for
 removal once Firebase sync lands.
 
+## Project planning
+
+The roadmap lives on the [project board](https://github.com/users/stevenfarless/projects/4): phases, milestones, and issues for Simple mode, import parity, export, sync, and release readiness.
+
 ## The local card store
 
 This repository also holds the tooling for a private SQLite card store (`schema.sql`,
