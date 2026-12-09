@@ -5,6 +5,7 @@ import {
   initDifficulty,
   initStability,
   intervalFor,
+  memoryFromSm2,
   nextDifficulty,
   nextForgetStability,
   nextMemoryState,
@@ -78,6 +79,48 @@ describe('FSRS-6 port matches ts-fsrs', () => {
       expect(ours.stability).toBeCloseTo(theirs.stability, 4);
       expect(ours.difficulty).toBeCloseTo(theirs.difficulty, 4);
     }
+  });
+});
+
+describe('memoryFromSm2 matches Anki fsrs-rs', () => {
+  it('matches the rslib memory_state.rs fixture (ease 2.5, ivl 100)', () => {
+    const m = memoryFromSm2(DEFAULT_W, 100, 2.5, 0.9);
+    expect(m.stability).toBeCloseTo(100, 4);
+    expect(m.difficulty).toBeCloseTo(5.003576, 4);
+  });
+
+  it('matches fsrs-rs 6.6.2 test_memory_from_sm2 fixtures', () => {
+    // src/inference.rs, test_memory_from_sm2 (FSRS-6 default weights).
+    const at09 = memoryFromSm2(DEFAULT_W, 10, 2.5, 0.9);
+    expect(at09.stability).toBeCloseTo(10, 4);
+    expect(at09.difficulty).toBeCloseTo(6.9140563, 4);
+    const at08 = memoryFromSm2(DEFAULT_W, 10, 2.5, 0.8);
+    expect(at08.stability).toBeCloseTo(3.01572, 4);
+    expect(at08.difficulty).toBeCloseTo(9.393428, 4);
+    const at095 = memoryFromSm2(DEFAULT_W, 10, 2.5, 0.95);
+    expect(at095.stability).toBeCloseTo(24.841097, 4);
+    expect(at095.difficulty).toBeCloseTo(1.2974405, 4);
+    // Ease 1.3 at a short interval clamps to the difficulty ceiling.
+    const low = memoryFromSm2(DEFAULT_W, 20, 1.3, 0.9);
+    expect(low.stability).toBeCloseTo(20, 4);
+    expect(low.difficulty).toBe(10);
+  });
+
+  it('ease 1.3, ivl 100: difficulty depends on interval, not just ease', () => {
+    // NOTE: Anki's rslib test file carries the stale literal 9.979899 for this
+    // case, from an older fsrs version; its assert_int_eq only compares the
+    // rounded values (both 9.8007 and 9.979899 round to 10), so the stale
+    // literal still passes there. The pinned fsrs-rs 6.6.2 formula gives
+    // 9.8007: with the (2.5, 100) fixture above at 5.0036, linearity in
+    // (ease - 1) fixes this value — 11 - 0.3 / 0.250149.
+    const m = memoryFromSm2(DEFAULT_W, 100, 1.3, 0.9);
+    expect(m.stability).toBeCloseTo(100, 4);
+    expect(m.difficulty).toBeCloseTo(9.8007, 4);
+    // And the old linear formula's answer (10.5, clamped to 10) is wrong:
+    // difficulty depends on the interval — ease 2.5 gives 6.91 at 10 days
+    // but 5.00 at 100 days, where the old formula gave 4.5 at any interval.
+    expect(memoryFromSm2(DEFAULT_W, 10, 2.5, 0.9).difficulty).toBeCloseTo(6.9141, 3);
+    expect(memoryFromSm2(DEFAULT_W, 100, 2.5, 0.9).difficulty).toBeCloseTo(5.0036, 3);
   });
 });
 

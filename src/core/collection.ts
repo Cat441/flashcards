@@ -1282,7 +1282,9 @@ export class Collection {
     if (c.state === CardState.New) return undefined;
     const conf = this.configForCard(c);
     const w = normalizeWeights(conf.fsrsParams);
-    const mem = currentMemory(c, w, conf.desiredRetention);
+    // Same historical-retention rule as nextStates: the SM-2 fallback derives state with
+    // historical retention (default 0.9), not desired retention.
+    const mem = currentMemory(c, w, conf.historicalRetention ?? 0.9);
     if (!mem) return undefined;
     const elapsed = elapsedDays(c, { today: this.today, rolloverHour: this.settings.rolloverHour });
     return retrievability(w, elapsed, mem.stability);

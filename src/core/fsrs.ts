@@ -185,11 +185,21 @@ export function difficultyShifted(difficulty: number): number {
 /**
  * Approximate memory state for a card scheduled by SM-2 (no FSRS history), as Anki does when
  * FSRS is first enabled: stability from the interval, difficulty from the ease factor.
+ *
+ * This is fsrs-rs `memory_state_from_sm2` (inference.rs, v6.6.2): the difficulty depends
+ * on stability, the weights, and retention, not just ease:
+ *   D = 11 - (ease - 1) / (exp(w8) * S^(-w9) * expm1((1 - r) * w10)), clamped to [1, 10].
+ * Verified against fsrs-rs's own `test_memory_from_sm2` fixtures: (ease 2.5, ivl 10)
+ * gives D = 6.9140563 at r = 0.9, 9.393428 at r = 0.8, 1.2974405 at r = 0.95.
  */
 export function memoryFromSm2(w: readonly number[], ivl: number, ease: number, retention: number): MemoryState {
   // Solve intervalFor(S) = ivl  ->  S = ivl * factor / (r^(1/decay) - 1)
   const { decay, factor } = decayFactor(w);
   const s = clamp((Math.max(ivl, 1) * factor) / (Math.pow(retention, 1 / decay) - 1), S_MIN, S_MAX);
-  const d = clamp(11 - ((ease || 2.5) - 1) / 0.2 + 1, 1, 10);
+  const d = clamp(
+    11 - ((ease || 2.5) - 1) / (Math.exp(w[8]) * Math.pow(s, -w[9]) * Math.expm1((1 - retention) * w[10])),
+    1,
+    10,
+  );
   return { stability: s, difficulty: d };
 }

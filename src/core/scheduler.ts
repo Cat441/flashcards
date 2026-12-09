@@ -138,7 +138,10 @@ export function nextStates(card: Card, ctx: SchedContext): Record<Rating, Outcom
   const retention = conf.desiredRetention;
   const elapsed = elapsedDays(card, ctx);
   const rand = seededRandom(card.id, card.reps);
-  const prevMem = currentMemory(card, w, retention);
+  // The SM-2 fallback derives state with the config's historical retention, as Anki does
+  // (`set_memory_state` passes `historical_retention`, default 0.9) — not desired
+  // retention, which only drives the intervals below. Older stored configs lack the field.
+  const prevMem = currentMemory(card, w, conf.historicalRetention ?? 0.9);
   const mems = Object.fromEntries(
     RATINGS.map((g) => [g, nextMemoryState(w, card.state === CardState.New ? null : prevMem, elapsed, g)]),
   ) as Record<Rating, MemoryState>;
@@ -350,5 +353,6 @@ export const DEFAULT_CONFIG: Omit<DeckConfig, 'id' | 'name' | 'mod'> = {
   reviewSort: 'due',
   newMix: 'mix',
   desiredRetention: 0.9,
+  historicalRetention: 0.9,
   fsrsParams: [],
 };
