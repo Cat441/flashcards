@@ -11,6 +11,8 @@ import {
   CardState,
   type Deck,
   type DeckConfig,
+  type FilteredOrder,
+  type FilteredSpec,
   type Note,
   type Notetype,
   type Revlog,
@@ -197,6 +199,14 @@ interface AnkiDeck {
   filtered: boolean;
   /** Deck-config id, if known (legacy `dconf` id or modern `Normal.config_id`). */
   conf?: number;
+  /**
+   * The filtered-deck spec, when one could be read (modern `Filtered`
+   * message or legacy schema-11 `terms`). Absent for filtered decks whose
+   * spec could not be read; those decks are left out and reported.
+   */
+  filteredSpec?: FilteredSpec;
+  /** Approximations made mapping Anki's spec to FilteredSpec, for the import log. */
+  specNotes?: string[];
 }
 
 /**
@@ -260,12 +270,29 @@ function readLegacy(db: Database): { notetypes: AnkiNotetype[]; decks: AnkiDeck[
     css: String(m.css ?? ''),
     sortField: Number(m.sortf ?? 0) || 0,
   }));
-  const decks: AnkiDeck[] = Object.values<Json>(parseJsonStrict(col.decks, 'The decks in this collection')).map((d) => ({
-    id: Number(d.id),
-    name: deckNameFromAnki(String(d.name ?? '')),
-    filtered: !!d.dyn,
-    conf: d.conf !== undefined ? Number(d.conf) : undefined,
-  }));
+  const decks: AnkiDeck[] = Object.values<Json>(parseJsonStrict(col.decks, 'The decks in this collection')).map((d) => {
+    const filtered = !!d.dyn;
+    let filteredSpec: FilteredSpec | undefined;
+    let specNotes: string[] | undefined;
+    if (filtered) {
+      // Legacy schema-11 filtered decks (rslib/src/decks/schema11.rs):
+      // `resched` and `terms: [{search, limit, order}]`.
+      const terms = Array.isArray(d.terms)
+        ? d.terms.map((t: Json) => ({ search: String(t.search ?? ''), limit: num(t.limit, 0), order: num(t.order, 6) }))
+        : [];
+      const built = filteredSpecFromTerms(terms, !!d.resched);
+      filteredSpec = built.spec;
+      if (built.notes.length) specNotes = built.notes;
+    }
+    return {
+      id: Number(d.id),
+      name: deckNameFromAnki(String(d.name ?? '')),
+      filtered,
+      conf: d.conf !== undefined ? Number(d.conf) : undefined,
+      filteredSpec,
+      specNotes,
+    };
+  });
   return { notetypes, decks, dconf: parseJsonStrict(col.dconf, 'The deck options in this collection'), crt: Number(col.crt) };
 }
 
@@ -306,16 +333,36 @@ function readModern(
   ).map((d) => {
     // DeckKind oneof: normal = 1, filtered = 2. A normal deck carries its
     // deck-config id in Normal.config_id (field 1 of the nested message).
+    // A filtered deck carries its spec in Filtered (field 2):
+    // reschedule = 1, search_terms = 2 (SearchTerm: search = 1,
+    // limit = 2, order = 3); see proto/anki/decks.proto.
     const kind = d.kind ? readProtoStrict(d.kind, `The kind of deck "${d.name}"`) : [];
     const normal = kind.find((f) => f.field === 1 && f.wire === 2);
     const conf = normal
       ? protoVarint(readProtoStrict(normal.value as Uint8Array, `The kind of deck "${d.name}"`), 1)
       : undefined;
+    const filteredMsg = kind.find((f) => f.field === 2 && f.wire === 2);
+    let filteredSpec: FilteredSpec | undefined;
+    let specNotes: string[] | undefined;
+    if (filteredMsg) {
+      const ff = readProtoStrict(filteredMsg.value as Uint8Array, `The kind of deck "${d.name}"`);
+      const terms = ff
+        .filter((x) => x.field === 2 && x.wire === 2)
+        .map((t) => {
+          const tf = readProtoStrict(t.value as Uint8Array, `The kind of deck "${d.name}"`);
+          return { search: protoString(tf, 1), limit: protoVarint(tf, 2), order: protoVarint(tf, 3) };
+        });
+      const built = filteredSpecFromTerms(terms, protoVarint(ff, 1) !== 0);
+      filteredSpec = built.spec;
+      if (built.notes.length) specNotes = built.notes;
+    }
     return {
       id: Number(d.id),
       name: deckNameFromAnki(d.name),
-      filtered: kind.some((f) => f.field === 2),
+      filtered: !!filteredMsg,
       conf,
+      filteredSpec,
+      specNotes,
     };
   });
   // Deck configs live in the `deck_config` table (schema 14+, so in both
@@ -333,6 +380,76 @@ function readModern(
       })
     : [];
   return { notetypes, decks, configs, crt: Number(col.crt) };
+}
+
+/**
+ * Maps an Anki filtered-deck SearchTerm order (proto/anki/decks.proto,
+ * `Filtered.SearchTerm.Order`, same enum in legacy schema-11 `terms`) to
+ * our FilteredOrder. Orders with no exact home fall back to the closest
+ * one and are reported in `notes`, so the import summary says what was
+ * approximated instead of silently changing the deck's gathering order.
+ */
+export function mapFilteredOrder(order: number, notes: string[]): FilteredOrder {
+  switch (order) {
+    case 1:
+      return 'random';
+    case 2:
+      return 'ivlAsc';
+    case 3:
+      return 'ivlDesc';
+    case 4:
+      return 'lapses';
+    case 5:
+      return 'added';
+    case 6:
+      return 'due';
+    case 8:
+      return 'retrievability';
+    case 0:
+      notes.push('order "Oldest reviewed first" is not supported; using "due" instead');
+      return 'due';
+    case 7:
+      notes.push('order "Reverse added" is not supported; using "added" instead');
+      return 'added';
+    case 9:
+      notes.push('order "Retrievability descending" is not supported; using "retrievability" (ascending) instead');
+      return 'retrievability';
+    case 10:
+      notes.push('order "Relative overdueness" is not supported; using "due" instead');
+      return 'due';
+    default:
+      notes.push(`order ${order} is not a known Anki filtered-deck order; using "due" instead`);
+      return 'due';
+  }
+}
+
+/**
+ * Builds our FilteredSpec from Anki's search terms. FilteredSpec holds a
+ * single search, so only the first term is carried over; extra terms are
+ * reported, not dropped silently. A deck with no terms gathers nothing
+ * (limit 0), matching Anki, where a term-less filtered deck is empty.
+ *
+ * Fields with no home in FilteredSpec are not carried over: `delays`
+ * (v1 scheduler only), `preview_delay`, and the `preview_*_secs` hold
+ * times (this app's preview decks hold an Again answer for a fixed 60s).
+ */
+export function filteredSpecFromTerms(
+  terms: { search: string; limit: number; order: number }[],
+  reschedule: boolean,
+): { spec: FilteredSpec; notes: string[] } {
+  const notes: string[] = [];
+  if (!terms.length) return { spec: { search: '', limit: 0, order: 'due', reschedule }, notes };
+  const [first, ...rest] = terms;
+  if (rest.length) notes.push(`${rest.length} more search term${rest.length === 1 ? '' : 's'} not carried over`);
+  return {
+    spec: {
+      search: first.search,
+      limit: Math.max(0, Math.floor(first.limit)),
+      order: mapFilteredOrder(first.order, notes),
+      reschedule,
+    },
+    notes,
+  };
 }
 
 // ---------- config mapping (legacy JSON) ----------
@@ -728,14 +845,35 @@ export async function importApkg(
     const usedDecks = new Set<number>();
     for (const c of cardRows) usedDecks.add(c.odid ? c.odid : c.did);
 
-    const ankiDecks = parsed.decks.filter((d) => !d.filtered && !(d.id === 1 && !usedDecks.has(1)));
+    // Filtered decks are imported with their spec when one could be read
+    // (modern and schema-11 packages); a filtered deck with no readable
+    // spec is left out and reported, never silently flattened.
+    const ankiDecks = parsed.decks.filter((d) => (!d.filtered || d.filteredSpec) && !(d.id === 1 && !usedDecks.has(1)));
     for (const d of parsed.decks) {
-      if (d.filtered) log.add('deck', d.name || `deck ${d.id}`, 'Filtered decks are not imported');
+      if (d.filtered && !d.filteredSpec) {
+        log.add('deck', d.name || `deck ${d.id}`, 'its filtered-deck spec could not be read, so it was not imported');
+      } else if (d.filtered && d.specNotes?.length) {
+        log.add('deck', d.name || `deck ${d.id}`, d.specNotes.join('; '));
+      }
     }
     const deckById = new Map<number, Deck>();
     const newDeckIds = new Set<number>();
     for (const d of ankiDecks) {
-      const name = d.name || 'Default';
+      let name = d.name || 'Default';
+      if (d.filtered) {
+        // A filtered deck must not take over a normal deck of the same name
+        // (its cards would land in the wrong deck); suffix until the name
+        // is free or already belongs to a filtered deck.
+        let n = 2;
+        let clash = col.deckByName(name);
+        while (clash && !clash.dyn) {
+          name = `${d.name || 'Default'} ${n++}`;
+          clash = col.deckByName(name);
+        }
+        if (name !== (d.name || 'Default')) {
+          log.add('deck', d.name || `deck ${d.id}`, `imported as "${name}" because a deck with that name already exists`);
+        }
+      }
       const existed = col.deckByName(name);
       const deck = col.getOrCreateDeck(name);
       if (!existed) newDeckIds.add(deck.id);
@@ -803,12 +941,20 @@ export async function importApkg(
       for (const d of ankiDecks) {
         const deck = deckById.get(d.id)!;
         const cid = d.conf !== undefined ? configMap.get(d.conf) : undefined;
+        let updated = deck;
         if (newDeckIds.has(deck.id) && cid !== undefined && cid !== deck.configId) {
-          const updated = { ...deck, configId: cid, mod: now };
-          api.putDeck(updated);
-          deckById.set(d.id, updated);
+          updated = { ...updated, configId: cid, mod: now };
         } else if (newDeckIds.has(deck.id) && d.conf !== undefined && cid === undefined) {
           log.add('deck', d.name || `deck ${d.id}`, 'its deck options were not found in this package; using the default options');
+        }
+        // A filtered deck is created with its spec; a deck that already
+        // exists keeps the spec it has (re-import does not overwrite it).
+        if (d.filteredSpec && newDeckIds.has(deck.id) && !updated.dyn) {
+          updated = { ...updated, dyn: d.filteredSpec, mod: now };
+        }
+        if (updated !== deck) {
+          api.putDeck(updated);
+          deckById.set(d.id, updated);
         }
       }
 
@@ -900,9 +1046,22 @@ export async function importApkg(
         if (updatedNotes.has(c.nid) && col.cards.has(c.id)) continue;
 
         const homeId = c.odid ? c.odid : c.did;
-        const deck = deckById.get(homeId) ?? fallbackDeck();
+        const homeDeck = deckById.get(homeId) ?? fallbackDeck();
+        // A card whose home deck is elsewhere sits in the filtered deck it
+        // was exported from; if that deck was not imported, the card falls
+        // back to its home deck, as before.
+        let deck = homeDeck;
+        let inFiltered = false;
+        if (c.odid) {
+          const filteredDeck = deckById.get(c.did);
+          if (filteredDeck?.dyn) {
+            deck = filteredDeck;
+            inFiltered = true;
+          }
+        }
         const rawDue = c.odid ? c.odue : c.due;
-        const cfg = configFor(deck);
+        // Scheduling options come from the home deck, not the filtered deck.
+        const cfg = configFor(homeDeck);
 
         const state = ([CardState.New, CardState.Learning, CardState.Review, CardState.Relearning] as const)[c.type] ?? CardState.New;
         // A card in the new queue can have a stale type; trust type 0 only for the New state.
@@ -942,11 +1101,30 @@ export async function importApkg(
           lapses: c.lapses,
           step,
           suspended: c.queue === -1,
-          buried: c.queue === -2 || c.queue === -3 ? 2 : 0,
+          // Anki queue: -2 sibling-buried, -3 manually buried.
+          buried: c.queue === -2 ? 1 : c.queue === -3 ? 2 : 0,
           flag: c.flags & 7,
           mod: c.mod * 1000,
         };
-        if (card.buried) card.buriedDay = col.today;
+        if (card.buried) {
+          // Burying updates the card's mod in Anki, so the day of the last
+          // modification is the day it was buried. But a stale package can
+          // carry a mod from days ago, and checkDayRollover() (on load and
+          // at the start of a study session) unburies anything with a
+          // buriedDay before today — the card would be silently unburied
+          // at the next load even though Anki's own rollover may not have
+          // passed. Clamp to today, so a buried card stays buried until
+          // the next local rollover after import, as in Anki.
+          card.buriedDay = Math.max(dayOf(card.mod, rollover), col.today);
+        }
+        if (inFiltered) {
+          // odue is the due the card had before entering the filtered
+          // deck, in this collection's day numbering — the same value
+          // `due` was computed from above, matching how the app stores
+          // the cards of its own filtered decks.
+          card.odid = homeDeck.id;
+          card.odue = card.due;
+        }
         if (typeof extra.s === 'number') card.stability = extra.s;
         if (typeof extra.d === 'number') card.difficulty = extra.d;
         if (lastReview !== undefined) card.lastReview = lastReview;
