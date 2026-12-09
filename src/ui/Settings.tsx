@@ -2,6 +2,7 @@ import { useEffect } from 'preact/hooks';
 import { col, navigate, refreshStorageStatus, toast, useCol, useStorageStatus, applyTheme } from './state';
 import { NavBar, NumberRow, Row, SelectRow, SwitchRow, confirm } from './components';
 import type { GestureAction, Settings as S } from '../core/types';
+import { DEFAULT_CONFIG_ID } from '../core/collection';
 import { formatBytes } from '../core/storage';
 import { reloadServerContent, syncClient, useSyncStatus } from './sync';
 
@@ -101,13 +102,62 @@ export function SettingsScreen(props: { onShowTutorial: () => void }) {
   const swipe = (dir: 'left' | 'right' | 'up' | 'down', label: string) => (
     <SelectRow label={label} value={s.swipe[dir]} options={GESTURES} onChange={(v) => set({ swipe: { ...s.swipe, [dir]: v } })} />
   );
+  const advanced = !s.simpleMode;
+  const defConf = col.configs.get(DEFAULT_CONFIG_ID);
 
   return (
     <div class="screen">
       <NavBar title="Settings" />
       <div class="content">
+        <div class="group-title">Mode</div>
+        <div class="group">
+          <SwitchRow
+            label="Advanced"
+            sub="Show all settings: scheduler, deck presets, gestures, note types, and more"
+            checked={advanced}
+            onChange={(v) => set({ simpleMode: !v })}
+          />
+        </div>
+
+        {s.simpleMode && (
+          <>
+            <div class="group-title">Study tips</div>
+            <div class="group">
+              <div class="row static">
+                <div class="grow">Study a little every day.</div>
+              </div>
+              <div class="row static">
+                <div class="grow">Do due reviews before new cards.</div>
+              </div>
+              <div class="row static">
+                <div class="grow">Keep each card to one fact.</div>
+              </div>
+              <div class="row static">
+                <div class="grow">Grade honestly: Good is the go-to, Again is for forgotten cards.</div>
+              </div>
+            </div>
+          </>
+        )}
+
         <SyncGroup />
         <StorageGroup />
+
+        {s.simpleMode && defConf && (
+          <>
+            <div class="group-title">Study</div>
+            <div class="group">
+              <NumberRow
+                label="New cards per day"
+                sub={`About ${defConf.newPerDay * 10} reviews a day. Applies to the Default preset.`}
+                value={defConf.newPerDay}
+                min={0}
+                max={100}
+                onChange={(newPerDay) => col.saveConfig({ ...defConf, newPerDay })}
+              />
+            </div>
+          </>
+        )}
+
         <div class="group-title">Appearance</div>
         <div class="group">
           <SelectRow
@@ -128,7 +178,9 @@ export function SettingsScreen(props: { onShowTutorial: () => void }) {
           />
         </div>
 
-        <div class="group-title">Review</div>
+        {advanced && (
+          <>
+            <div class="group-title">Review</div>
         <div class="group">
           <SelectRow
             label="Scheduler"
@@ -178,14 +230,16 @@ export function SettingsScreen(props: { onShowTutorial: () => void }) {
           {swipe('down', 'Swipe down')}
         </div>
         <p class="group-footer">Swiping before the answer is shown reveals it. Vertical swipes only work when the card doesn't scroll.</p>
+          </>
+        )}
 
         <div class="group-title">Collection</div>
         <div class="group">
-          <Row href="#/presets" chevron>Deck option presets</Row>
+          {advanced && <Row href="#/presets" chevron>Deck option presets</Row>}
           <Row href="#/tags" chevron>Tags</Row>
-          <Row href="#/notetypes" chevron>Note types</Row>
+          {advanced && <Row href="#/notetypes" chevron>Note types</Row>}
           <Row href="#/import" chevron>Import / export / backup</Row>
-          <Row href="#/help/shortcuts" chevron>Keyboard shortcuts</Row>
+          {advanced && <Row href="#/help/shortcuts" chevron>Keyboard shortcuts</Row>}
           <Row onClick={() => props.onShowTutorial()} sub="Walk through the basics again">
             Show tutorial
           </Row>
