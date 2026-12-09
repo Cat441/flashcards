@@ -342,6 +342,7 @@ export function Stats() {
   const [mode, setMode] = useState<'count' | 'time'>('count');
   const today = col.today;
   const roll = col.settings.rolloverHour;
+  const advanced = !col.settings.simpleMode;
   const version = col.version;
 
   const decks = col.sortedDecks();
@@ -472,7 +473,8 @@ export function Stats() {
         <CardCountsCard counts={counts} />
 
         {/* 5. Intervals */}
-        <Card title="Review intervals" desc="Current interval of review cards.">
+        {advanced && (
+          <Card title="Review intervals" desc="Current interval of review cards.">
           <HistChart
             h={scoped.intervals}
             unit="card"
@@ -485,10 +487,13 @@ export function Stats() {
               Average: {formatDays(scoped.intervals.avg)} · Longest: {formatDays(scoped.intervals.max)}
             </p>
           )}
-        </Card>
+          </Card>
+        )}
 
         {/* 6. Ease, difficulty, stability, retrievability */}
-        <Card title="Card ease" desc="SM-2 ease factor of cards that have graduated.">
+        {advanced && (
+          <>
+            <Card title="Card ease" desc="SM-2 ease factor of cards that have graduated.">
           <HistChart h={scoped.ease} unit="card" label="Ease histogram" xLabel={pctLabel} range={pctRange} />
           {scoped.ease.count > 0 && <p class="line">Average ease: {Math.round(scoped.ease.avg)}%</p>}
         </Card>
@@ -519,7 +524,9 @@ export function Stats() {
             range={pctRange}
           />
           {scoped.retrievability.count > 0 && <p class="line">Average retrievability: {Math.round(scoped.retrievability.avg)}%</p>}
-        </Card>
+          </Card>
+          </>
+        )}
 
         {/* 7. Calendar */}
         <Card title="Calendar" desc="Reviews per day over the past year.">
@@ -541,9 +548,11 @@ export function Stats() {
         </Card>
 
         {/* 8. Hourly */}
-        <Card title="Hourly breakdown" desc={`Answers by hour of day over the last ${timed.back} days. The line shows the success rate.`}>
-          <HourlyChart hours={timed.hours} />
-        </Card>
+        {advanced && (
+          <Card title="Hourly breakdown" desc={`Answers by hour of day over the last ${timed.back} days. The line shows the success rate.`}>
+            <HourlyChart hours={timed.hours} />
+          </Card>
+        )}
 
         {/* 9. Answer buttons */}
         <Card title="Answer buttons" desc={`How often each button was pressed over the last ${timed.back} days.`}>
@@ -551,9 +560,11 @@ export function Stats() {
         </Card>
 
         {/* 10. True retention */}
-        <Card title="True retention" desc="Review answers only. Pass means Hard, Good or Easy. Mature means a previous interval of 21 days or more.">
-          <RetentionTable rows={scoped.retention} />
-        </Card>
+        {advanced && (
+          <Card title="True retention" desc="Review answers only. Pass means Hard, Good or Easy. Mature means a previous interval of 21 days or more.">
+            <RetentionTable rows={scoped.retention} />
+          </Card>
+        )}
       </div>
     </div>
   );
