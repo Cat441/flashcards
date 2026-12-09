@@ -317,3 +317,158 @@ describe('revlog factor records shifted FSRS difficulty', () => {
     expect(lastFactor(col)).toBe(544);
   });
 });
+
+describe('UUID review/event identity', () => {
+  const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+  it('gives two reviews in the same millisecond distinct revlog ids and eventIds, and keeps both', async () => {
+    const { col, deck } = await make(2);
+    // The clock is frozen: both answers happen in the same millisecond.
+    const s = col.startSession(deck.id);
+    const n1 = col.nextCard(s);
+    if (n1.kind !== 'card') throw new Error('expected card');
+    col.answer(n1.card.id, 3, 1000, s);
+    const n2 = col.nextCard(s);
+    if (n2.kind !== 'card') throw new Error('expected card');
+    col.answer(n2.card.id, 3, 1000, s);
+    const rows = [...col.revlog.values()];
+    expect(rows).toHaveLength(2);
+    expect(new Set(rows.map((r) => r.id)).size).toBe(2);
+    expect(new Set(rows.map((r) => r.eventId)).size).toBe(2);
+    for (const r of rows) {
+      expect(r.eventId).toMatch(UUID_RE);
+      expect(r.deviceId).toBe(col.deviceId);
+    }
+    expect(rows.map((r) => r.deviceSequence)).toEqual([1, 2]);
+  });
+
+  it('reseeds newId from the max existing id on load, so ids never go backwards', async () => {
+    const p = new MemoryPersistence();
+    const col = new Collection(p);
+    col.clock = () => T0;
+    await col.load();
+    const deck = col.getOrCreateDeck('D');
+    col.addNote(NT_BASIC, ['q', 'a'], [], deck.id);
+    await col.flush();
+    // Reload with the clock set backwards, before every existing id.
+    const col2 = new Collection(p);
+    col2.clock = () => T0 - 86_400_000;
+    await col2.load();
+    const maxBefore = Math.max(
+      0,
+      ...[...col2.cards.keys(), ...col2.notes.keys(), ...col2.notetypes.keys(), ...col2.decks.keys(), ...col2.configs.keys(), ...col2.revlog.keys()],
+    );
+    expect(col2.newId()).toBeGreaterThan(maxBefore);
+    const deck2 = col2.deckByName('D')!;
+    col2.addNote(NT_BASIC, ['q2', 'a2'], [], deck2.id);
+    const fresh = [...col2.cards.values()].find((c) => c.noteId !== [...col.notes.values()][0].id)!;
+    expect(fresh.id).toBeGreaterThan(maxBefore);
+    expect(col2.cards.has(fresh.id)).toBe(true);
+  });
+
+  it('a retried answer for the same tap produces exactly one revlog row', async () => {
+    const { col, deck } = await make(1);
+    const s = col.startSession(deck.id);
+    const n = col.nextCard(s);
+    if (n.kind !== 'card') throw new Error('expected card');
+    col.answer(n.card.id, 3, 1000, s, 'tap-1');
+    col.answer(n.card.id, 3, 1000, s, 'tap-1'); // re-fired tap: double-tap / double keypress
+    expect(col.revlog.size).toBe(1);
+    expect(s.answered).toBe(1);
+    // A genuine second rating (new tap id) counts twice.
+    col.answer(n.card.id, 3, 1000, s, 'tap-2');
+    expect(col.revlog.size).toBe(2);
+    expect(s.answered).toBe(2);
+  });
+
+  it('undo frees the tap intent, so the card can be re-answered', async () => {
+    const { col, deck } = await make(1);
+    const s = col.startSession(deck.id);
+    const n = col.nextCard(s);
+    if (n.kind !== 'card') throw new Error('expected card');
+    col.answer(n.card.id, 3, 1000, s, 'tap-1');
+    expect(col.revlog.size).toBe(1);
+    col.undo();
+    expect(col.revlog.size).toBe(0);
+    col.answer(n.card.id, 3, 1000, s, 'tap-1');
+    expect(col.revlog.size).toBe(1);
+  });
+
+  it('gives every new entity a uid and every new revlog row an eventId', async () => {
+    const { col, deck } = await make(1);
+    for (const c of col.cards.values()) expect(c.uid).toMatch(UUID_RE);
+    for (const n of col.notes.values()) expect(n.uid).toMatch(UUID_RE);
+    for (const d of col.decks.values()) expect(d.uid).toMatch(UUID_RE);
+    for (const c of col.configs.values()) expect(c.uid).toMatch(UUID_RE);
+    for (const nt of col.notetypes.values()) expect(nt.uid).toMatch(/^(builtin-notetype-[1-5]|[0-9a-f-]{36})$/);
+    // Uids are unique within each store.
+    expect(new Set([...col.cards.values()].map((c) => c.uid)).size).toBe(col.cards.size);
+    expect(new Set([...col.notes.values()].map((n) => n.uid)).size).toBe(col.notes.size);
+    expect(col.deviceId).toMatch(UUID_RE);
+    const s = col.startSession(deck.id);
+    const n = col.nextCard(s);
+    if (n.kind !== 'card') throw new Error('expected card');
+    col.answer(n.card.id, 3, 1000, s);
+    const row = [...col.revlog.values()][0];
+    expect(row.eventId).toMatch(UUID_RE);
+    expect(row.deviceId).toBe(col.deviceId);
+    expect(row.deviceSequence).toBe(1);
+  });
+
+  it('persists one deviceId and a monotonic deviceSequence across reloads', async () => {
+    const p = new MemoryPersistence();
+    const col = new Collection(p);
+    col.clock = () => T0;
+    await col.load();
+    const deck = col.getOrCreateDeck('D');
+    col.addNote(NT_BASIC, ['q', 'a'], [], deck.id);
+    const card = [...col.cards.values()][0];
+    col.answer(card.id, 3, 1000);
+    col.answer(card.id, 3, 1000);
+    expect(col.deviceSequence).toBe(2);
+    const firstDevice = col.deviceId;
+    await col.flush();
+    const col2 = new Collection(p);
+    col2.clock = () => T0;
+    await col2.load();
+    expect(col2.deviceId).toBe(firstDevice);
+    expect(col2.deviceSequence).toBe(2);
+    col2.answer(card.id, 3, 1000);
+    expect(col2.deviceSequence).toBe(3);
+    expect([...col2.revlog.values()].map((r) => r.deviceSequence).sort()).toEqual([1, 2, 3]);
+  });
+
+  it('backfills uid and eventId for legacy records on load and persists them', async () => {
+    const p = new MemoryPersistence();
+    // Rows as stored before UUID identity existed: no uid / rev / v / eventId.
+    const legacyCard = {
+      id: T0, noteId: T0 - 1, deckId: 1, ord: 0, state: CardState.New, due: 1, ivl: 0, ease: 0,
+      reps: 0, lapses: 0, step: 0, suspended: false, buried: 0, flag: 0, mod: T0,
+    };
+    const legacyNote = { id: T0 - 1, guid: 'g', notetypeId: 1, fields: ['q', 'a'], tags: [], mod: T0 };
+    const legacyRev = { id: T0 - 1000, cardId: T0, ease: 3, ivl: 0, lastIvl: 0, factor: 2500, time: 1000, type: 1 };
+    p.data.set('cards', new Map([[T0, legacyCard]]));
+    p.data.set('notes', new Map([[T0 - 1, legacyNote]]));
+    p.data.set('revlog', new Map([[T0 - 1000, legacyRev]]));
+    const col = new Collection(p);
+    col.clock = () => T0;
+    await col.load();
+    const card = col.cards.get(T0)!;
+    expect(card.uid).toMatch(UUID_RE);
+    expect(card.rev).toBe(1);
+    expect(card.v).toBe(1);
+    expect(col.notes.get(T0 - 1)!.uid).toMatch(UUID_RE);
+    const row = col.revlog.get(T0 - 1000)!;
+    expect(row.eventId).toBe(`legacy-${T0 - 1000}`);
+    // Backfill persists: flush, reload, and the same uids survive.
+    await col.flush();
+    const col2 = new Collection(p);
+    col2.clock = () => T0;
+    await col2.load();
+    expect(col2.cards.get(T0)!.uid).toBe(card.uid);
+    expect(col2.revlog.get(T0 - 1000)!.eventId).toBe(`legacy-${T0 - 1000}`);
+    // A second load writes nothing further (migration is idempotent).
+    await col2.flush();
+    expect(col2.cards.get(T0)!.uid).toBe(card.uid);
+  });
+});

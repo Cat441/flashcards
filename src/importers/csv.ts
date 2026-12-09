@@ -1,4 +1,5 @@
 import type { Collection } from '../core/collection';
+import { SCHEMA_VERSION, newUuid } from '../core/types';
 import { cardOrdinals } from '../core/template';
 import type { ImportResult } from './sqljs';
 
@@ -141,7 +142,7 @@ export function importCsv(col: Collection, text: string, opts: CsvOptions): Impo
       if (!ords.length) continue;
       const deckId = (deckCol && decks.get(r[deckCol - 1])) || fallbackDeck;
       const noteId = api.newId();
-      api.putNote({ id: noteId, guid: `csv-${noteId.toString(36)}`, notetypeId: nt.id, fields, tags, mod: Date.now() });
+      api.putNote({ id: noteId, uid: newUuid(), rev: 1, v: SCHEMA_VERSION, guid: `csv-${noteId.toString(36)}`, notetypeId: nt.id, fields, tags, mod: Date.now() });
       for (const ord of ords) {
         api.putCard(col.newCard(noteId, deckId, ord, pos));
         cards++;

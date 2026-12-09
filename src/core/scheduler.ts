@@ -329,7 +329,7 @@ export function isLeech(lapses: number, threshold: number): boolean {
   return (lapses - threshold) % every === 0;
 }
 
-export const DEFAULT_CONFIG: Omit<DeckConfig, 'id' | 'name' | 'mod'> = {
+export const DEFAULT_CONFIG: Omit<DeckConfig, 'id' | 'uid' | 'rev' | 'v' | 'name' | 'mod'> = {
   newPerDay: 20,
   revPerDay: 200,
   learnSteps: [1, 10],

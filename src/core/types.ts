@@ -5,10 +5,24 @@ export const enum CardState {
   Relearning = 3,
 }
 
+/** Current record schema version (see FIREBASE_SYNC_DESIGN.md §8). */
+export const SCHEMA_VERSION = 1;
+
+/** Stable cross-device identity for a record: UUIDv4. */
+export function newUuid(): string {
+  return crypto.randomUUID();
+}
+
 export type Rating = 1 | 2 | 3 | 4;
 
 export interface Card {
   id: number;
+  /** Stable cross-device identity (UUIDv4); the numeric id stays the IndexedDB key. */
+  uid: string;
+  /** Local revision, increments on every local mutation (sync conflict detection). */
+  rev: number;
+  /** Record schema version (SCHEMA_VERSION). */
+  v: number;
   noteId: number;
   deckId: number;
   /** Template index (standard notetypes) or cloze number - 1. */
@@ -48,6 +62,12 @@ export interface Card {
 
 export interface Note {
   id: number;
+  /** Stable cross-device identity (UUIDv4); the numeric id stays the IndexedDB key. */
+  uid: string;
+  /** Local revision, increments on every local mutation (sync conflict detection). */
+  rev: number;
+  /** Record schema version (SCHEMA_VERSION). */
+  v: number;
   guid: string;
   notetypeId: number;
   fields: string[];
@@ -63,6 +83,12 @@ export interface CardTemplate {
 
 export interface Notetype {
   id: number;
+  /** Stable cross-device identity (UUIDv4); the numeric id stays the IndexedDB key. */
+  uid: string;
+  /** Local revision, increments on every local mutation (sync conflict detection). */
+  rev: number;
+  /** Record schema version (SCHEMA_VERSION). */
+  v: number;
   name: string;
   kind: 'standard' | 'cloze';
   fields: string[];
@@ -99,6 +125,12 @@ export interface DeckToday {
 
 export interface Deck {
   id: number;
+  /** Stable cross-device identity (UUIDv4); the numeric id stays the IndexedDB key. */
+  uid: string;
+  /** Local revision, increments on every local mutation (sync conflict detection). */
+  rev: number;
+  /** Record schema version (SCHEMA_VERSION). */
+  v: number;
   /** Hierarchical name with `::` separators. */
   name: string;
   configId: number;
@@ -114,6 +146,12 @@ export type LeechAction = 'suspend' | 'tag';
 
 export interface DeckConfig {
   id: number;
+  /** Stable cross-device identity (UUIDv4); the numeric id stays the IndexedDB key. */
+  uid: string;
+  /** Local revision, increments on every local mutation (sync conflict detection). */
+  rev: number;
+  /** Record schema version (SCHEMA_VERSION). */
+  v: number;
   name: string;
   newPerDay: number;
   revPerDay: number;
@@ -166,8 +204,20 @@ export const enum RevlogType {
 }
 
 export interface Revlog {
-  /** Timestamp in ms; unique. */
+  /** Timestamp in ms; unique per device once lastId is reseeded on load. */
   id: number;
+  /**
+   * Stable identity of the review event (UUIDv4, generated before the local
+   * mutation is applied). Pre-event rows carry `legacy-<id>`. This — not the
+   * numeric id — is the cross-device dedup key for a review event.
+   */
+  eventId: string;
+  /** Device that recorded the event (persistent per-device UUID, see Collection.deviceId). */
+  deviceId?: string;
+  /** Per-device monotonic sequence of the event (see Collection.deviceSequence). */
+  deviceSequence?: number;
+  /** Record schema version (SCHEMA_VERSION). */
+  v: number;
   cardId: number;
   /** 1-4, or 0 for manual changes (forget, set due). */
   ease: 0 | Rating;

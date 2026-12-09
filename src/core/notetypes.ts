@@ -1,4 +1,7 @@
-import type { Notetype } from './types';
+import { SCHEMA_VERSION, type Notetype } from './types';
+
+/** Stable cross-device uid for a built-in notetype (fixed ids 1-5 are shared across devices). */
+const builtinUid = (id: number) => `builtin-notetype-${id}`;
 
 export const DEFAULT_CSS = `.card {
   font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
@@ -36,6 +39,9 @@ export function builtinNotetypes(now: number): Notetype[] {
   return [
     {
       id: NT_BASIC,
+      uid: builtinUid(NT_BASIC),
+      rev: 1,
+      v: SCHEMA_VERSION,
       name: 'Basic',
       kind: 'standard',
       fields: ['Front', 'Back'],
@@ -46,6 +52,9 @@ export function builtinNotetypes(now: number): Notetype[] {
     },
     {
       id: NT_REVERSED,
+      uid: builtinUid(NT_REVERSED),
+      rev: 1,
+      v: SCHEMA_VERSION,
       name: 'Basic (and reversed card)',
       kind: 'standard',
       fields: ['Front', 'Back'],
@@ -59,6 +68,9 @@ export function builtinNotetypes(now: number): Notetype[] {
     },
     {
       id: NT_CLOZE,
+      uid: builtinUid(NT_CLOZE),
+      rev: 1,
+      v: SCHEMA_VERSION,
       name: 'Cloze',
       kind: 'cloze',
       fields: ['Text', 'Back Extra'],
@@ -69,6 +81,9 @@ export function builtinNotetypes(now: number): Notetype[] {
     },
     {
       id: NT_BASIC_EXTRA,
+      uid: builtinUid(NT_BASIC_EXTRA),
+      rev: 1,
+      v: SCHEMA_VERSION,
       name: 'Basic (with extra)',
       kind: 'standard',
       fields: ['Front', 'Back', 'Extra'],
@@ -85,6 +100,9 @@ export function builtinNotetypes(now: number): Notetype[] {
     },
     {
       id: NT_CLOZE_TEXT,
+      uid: builtinUid(NT_CLOZE_TEXT),
+      rev: 1,
+      v: SCHEMA_VERSION,
       name: 'Cloze (with extra)',
       kind: 'cloze',
       fields: ['Text', 'Back Extra', 'Extra'],

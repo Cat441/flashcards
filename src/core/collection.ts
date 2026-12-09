@@ -9,7 +9,9 @@ import {
   type Rating,
   type Revlog,
   RevlogType,
+  SCHEMA_VERSION,
   type Settings,
+  newUuid,
 } from './types';
 import type { Persistence, StoreName } from './db';
 import { dayOf, dayStart } from './time';
@@ -81,6 +83,8 @@ interface UndoEntry {
   before: Map<StoreName, Map<number, unknown>>;
   /** Card answered, so the study screen can show it again. */
   cardId?: number;
+  /** In-flight answer intent key; undoing the answer frees the tap to be re-answered. */
+  intentKey?: string;
 }
 
 type Listener = () => void;
@@ -108,6 +112,12 @@ export class Collection {
   private op: UndoEntry | null = null;
   undoStack: UndoEntry[] = [];
   private lastId = 0;
+  /** Persistent per-device UUID (IndexedDB meta `device`); survives sign-out. */
+  deviceId = '';
+  /** Per-device monotonic event counter (IndexedDB meta `deviceSequence`). */
+  deviceSequence = 0;
+  /** Answered tap intents (`${cardId}:${intentId}`) -> eventId; a re-fired tap reuses its event. */
+  private answeredIntents = new Map<string, string>();
   version = 0;
   /** Local changes not yet pushed to the sync server: `${store}:${id}` -> change time. */
   syncJournal = new Map<string, number>();
@@ -138,6 +148,8 @@ export class Collection {
     for (const d of all.decks as Deck[]) this.decks.set(d.id, d);
     for (const c of all.configs as DeckConfig[]) this.configs.set(c.id, c);
     for (const r of all.revlog as Revlog[]) this.revlog.set(r.id, r);
+    this.reseedLastId();
+    this.migrateIdentity();
     const meta = all.meta as { key: string; value: unknown }[];
     const s = meta.find((m) => m.key === 'settings');
     this.settings = { ...CLONE(DEFAULT_SETTINGS), ...((s?.value as Partial<Settings>) ?? {}) };
@@ -145,6 +157,12 @@ export class Collection {
     this.syncJournal = new Map(journal ?? []);
     const st = meta.find((m) => m.key === 'syncState')?.value as Collection['syncState'] | undefined;
     this.syncState = st?.clientId ? st : { clientId: randomGuid().replace(/[^a-zA-Z0-9]/g, 'x'), cursor: 0 };
+    const dev = meta.find((m) => m.key === 'device')?.value as { deviceId?: string } | undefined;
+    this.deviceId = dev?.deviceId ?? newUuid();
+    if (!dev?.deviceId) this.queuePut('meta', 'device', { key: 'device', value: { deviceId: this.deviceId } });
+    // The deviceSequence row stores the counter itself as the meta value.
+    const seq = meta.find((m) => m.key === 'deviceSequence')?.value;
+    this.deviceSequence = typeof seq === 'number' ? seq : 0;
     this.localMeta = (meta.find((m) => m.key === 'local')?.value as Record<string, unknown>) ?? {};
     const mediaNames = (this.persistence as { mediaNames?: () => Promise<string[]> }).mediaNames;
     if (mediaNames) this.mediaNames = new Set(await mediaNames.call(this.persistence));
@@ -167,10 +185,10 @@ export class Collection {
     const now = this.clock();
     for (const nt of builtinNotetypes(now)) if (!this.notetypes.has(nt.id)) this.put('notetypes', nt);
     if (!this.configs.has(DEFAULT_CONFIG_ID)) {
-      this.put('configs', { ...CLONE(DEFAULT_CONFIG), id: DEFAULT_CONFIG_ID, name: 'Default', mod: now });
+      this.put('configs', { ...CLONE(DEFAULT_CONFIG), id: DEFAULT_CONFIG_ID, uid: newUuid(), name: 'Default', mod: now });
     }
     if (!this.decks.has(DEFAULT_DECK_ID)) {
-      this.put('decks', { id: DEFAULT_DECK_ID, name: 'Default', configId: DEFAULT_CONFIG_ID, mod: now });
+      this.put('decks', { id: DEFAULT_DECK_ID, uid: newUuid(), name: 'Default', configId: DEFAULT_CONFIG_ID, mod: now });
     }
   }
 
@@ -206,6 +224,65 @@ export class Collection {
     return id;
   }
 
+  /**
+   * Reseeds newId() from the max existing numeric id, so ids never go
+   * backwards or collide with existing rows after a reload. Previously
+   * lastId started at 0 on every load: a clock set backwards (or a reload
+   * within the same millisecond as an old row) could reuse an id and the
+   * revlog put would silently overwrite the earlier entry.
+   */
+  private reseedLastId() {
+    let max = 0;
+    for (const m of [this.cards, this.notes, this.notetypes, this.decks, this.configs, this.revlog]) {
+      for (const id of m.keys()) if (id > max) max = id;
+    }
+    this.lastId = Math.max(this.lastId, max);
+  }
+
+  /**
+   * One-time backfill for records stored before UUID identity existed: every
+   * entity gains a uid (rev 1, v SCHEMA_VERSION); every revlog row gains an
+   * eventId (`legacy-<id>`). Built-in notetypes (fixed ids 1-5) get a stable
+   * deterministic uid so all devices agree on their identity. Backfilled
+   * records are queued for persistence. Idempotent: a second load finds the
+   * fields present and writes nothing.
+   */
+  private migrateIdentity() {
+    const stampEntity = (store: StoreName, rec: { id: number; uid?: string; rev?: number; v?: number }) => {
+      let dirty = false;
+      if (!rec.uid) {
+        rec.uid = store === 'notetypes' && rec.id >= 1 && rec.id <= 5 ? `builtin-notetype-${rec.id}` : newUuid();
+        dirty = true;
+      }
+      if (rec.rev === undefined) {
+        rec.rev = 1;
+        dirty = true;
+      }
+      if (rec.v === undefined) {
+        rec.v = SCHEMA_VERSION;
+        dirty = true;
+      }
+      if (dirty) this.queuePut(store, rec.id, rec);
+    };
+    for (const c of this.cards.values()) stampEntity('cards', c);
+    for (const n of this.notes.values()) stampEntity('notes', n);
+    for (const n of this.notetypes.values()) stampEntity('notetypes', n);
+    for (const d of this.decks.values()) stampEntity('decks', d);
+    for (const c of this.configs.values()) stampEntity('configs', c);
+    for (const r of this.revlog.values()) {
+      let dirty = false;
+      if (!r.eventId) {
+        r.eventId = `legacy-${r.id}`;
+        dirty = true;
+      }
+      if (r.v === undefined) {
+        r.v = SCHEMA_VERSION;
+        dirty = true;
+      }
+      if (dirty) this.queuePut('revlog', r.id, r);
+    }
+  }
+
   // ---------- persistence + undo ----------
 
   private mapFor(store: StoreName): Map<number, unknown> {
@@ -238,6 +315,7 @@ export class Collection {
   }
 
   private put<T extends { id: number }>(store: StoreName, value: T) {
+    this.stampIdentity(store, value);
     this.record(store, value.id);
     const map = this.mapFor(store) as Map<number, T>;
     const prev = map.get(value.id);
@@ -246,6 +324,31 @@ export class Collection {
     if (store === 'revlog') this.onRevlogChanged(prev as Revlog | undefined, value as unknown as Revlog);
     this.queuePut(store, value.id, value);
     this.journal(store, value.id);
+  }
+
+  /**
+   * Guarantees every stored record carries its sync identity, however it was
+   * created (app code, .apkg import, backup restore, remote apply): a uid on
+   * entities, an eventId on revlog rows, rev 1 / SCHEMA_VERSION when absent.
+   * rev advances by 1 when the caller spreads the stored record without
+   * bumping it (a fresh local mutation); a caller restoring an older snapshot
+   * (undo) or applying a remote record keeps the rev it carries.
+   */
+  private stampIdentity(store: StoreName, value: { id: number }) {
+    const v = value as unknown as Record<string, unknown>;
+    if (store === 'revlog') {
+      if (typeof v.eventId !== 'string' || !v.eventId) v.eventId = `legacy-${value.id}`;
+      if (v.v === undefined) v.v = SCHEMA_VERSION;
+      return;
+    }
+    if (typeof v.uid !== 'string' || !v.uid) v.uid = newUuid();
+    if (v.v === undefined) v.v = SCHEMA_VERSION;
+    if (v.rev === undefined) {
+      v.rev = 1;
+    } else {
+      const prev = this.mapFor(store).get(value.id) as { rev?: number } | undefined;
+      if (prev !== undefined && prev.rev !== undefined && prev.rev === v.rev) v.rev = prev.rev + 1;
+    }
   }
 
   private journal(store: string, id: number | string) {
@@ -341,10 +444,14 @@ export class Collection {
   }
 
   /** Runs `fn` as one undoable operation. */
-  transact<T>(label: string, fn: () => T, opts: { undoable?: boolean; cardId?: number } = {}): T {
+  transact<T>(
+    label: string,
+    fn: () => T,
+    opts: { undoable?: boolean; cardId?: number; intentKey?: string } = {},
+  ): T {
     const outer = this.op;
     if (outer) return fn();
-    this.op = { label, before: new Map(), cardId: opts.cardId };
+    this.op = { label, before: new Map(), cardId: opts.cardId, intentKey: opts.intentKey };
     try {
       const result = fn();
       if (opts.undoable !== false && this.op.before.size) {
@@ -365,6 +472,7 @@ export class Collection {
   undo(): UndoEntry | undefined {
     const entry = this.undoStack.pop();
     if (!entry) return undefined;
+    if (entry.intentKey) this.answeredIntents.delete(entry.intentKey);
     for (const [store, m] of entry.before) {
       for (const [id, prev] of m) {
         if (prev === undefined) this.remove(store, id);
@@ -523,7 +631,7 @@ export class Collection {
         const n = parts.slice(0, i).join('::');
         deck = this.deckByName(n);
         if (!deck) {
-          deck = { id: this.newId(), name: n, configId, mod: this.clock() };
+          deck = { id: this.newId(), uid: newUuid(), rev: 1, v: SCHEMA_VERSION, name: n, configId, mod: this.clock() };
           this.put('decks', deck);
         }
       }
@@ -584,8 +692,11 @@ export class Collection {
 
   addConfig(name: string, base?: DeckConfig): DeckConfig {
     const conf: DeckConfig = {
-      ...CLONE(base ?? { ...DEFAULT_CONFIG, id: 0, name: '', mod: 0 }),
+      ...CLONE(base ?? { ...DEFAULT_CONFIG, id: 0, uid: newUuid(), rev: 1, v: SCHEMA_VERSION, name: '', mod: 0 }),
       id: this.newId(),
+      // A cloned preset is a new entity: fresh uid and a fresh revision history.
+      uid: newUuid(),
+      rev: 1,
       name,
       mod: this.clock(),
     };
@@ -802,9 +913,20 @@ export class Collection {
     return nextStates(card, this.schedContext(card));
   }
 
-  answer(cardId: number, rating: Rating, timeMs: number, session?: StudySession) {
+  /**
+   * Answers a card. `intentId` identifies the user tap (one id per card
+   * showing, supplied by the study screen); a re-fired answer for the same
+   * tap — double-tap, double keypress before the re-render — returns the
+   * already-created event instead of writing a second revlog row. A genuine
+   * second rating of the same card gets a new intent id and counts twice.
+   * The review event's id is generated before the local mutation is applied.
+   */
+  answer(cardId: number, rating: Rating, timeMs: number, session?: StudySession, intentId?: string) {
     const card = this.cards.get(cardId);
     if (!card) return;
+    const intentKey = intentId === undefined ? undefined : `${cardId}:${intentId}`;
+    if (intentKey !== undefined && this.answeredIntents.has(intentKey)) return;
+    const eventId = newUuid();
     this.transact(
       'Answer',
       () => {
@@ -817,15 +939,18 @@ export class Collection {
           session.lastCardId = card.id;
         }
         if (deck?.dyn && !deck.dyn.reschedule) {
-          this.addRevlog({
-            cardId,
-            ease: rating,
-            ivl: 0,
-            lastIvl: card.ivl,
-            factor: this.revlogFactor(card.difficulty, card.ease),
-            time: timeMs,
-            type: RevlogType.Filtered,
-          });
+          this.addRevlog(
+            {
+              cardId,
+              ease: rating,
+              ivl: 0,
+              lastIvl: card.ivl,
+              factor: this.revlogFactor(card.difficulty, card.ease),
+              time: timeMs,
+              type: RevlogType.Filtered,
+            },
+            eventId,
+          );
           if (rating === 1) session?.previewHold.set(card.id, now + 60_000);
           else {
             session?.previewHold.delete(card.id);
@@ -842,17 +967,20 @@ export class Collection {
         }
         const early =
           card.state === CardState.Review && card.due > today && !!deck?.dyn;
-        this.addRevlog({
-          cardId,
-          ease: rating,
-          ivl: outcome.revlogIvl,
-          lastIvl: outcome.lastIvl,
-          factor: this.revlogFactor(next.difficulty, next.ease),
-          time: timeMs,
-          type: early ? RevlogType.Filtered : outcome.revlogType,
-          stability: next.stability,
-          difficulty: next.difficulty,
-        });
+        this.addRevlog(
+          {
+            cardId,
+            ease: rating,
+            ivl: outcome.revlogIvl,
+            lastIvl: outcome.lastIvl,
+            factor: this.revlogFactor(next.difficulty, next.ease),
+            time: timeMs,
+            type: early ? RevlogType.Filtered : outcome.revlogType,
+            stability: next.stability,
+            difficulty: next.difficulty,
+          },
+          eventId,
+        );
         if (outcome.leech) {
           const note = this.notes.get(card.noteId);
           if (note && !note.tags.some((t) => t.toLowerCase() === 'leech')) {
@@ -875,8 +1003,9 @@ export class Collection {
         }
         this.burySiblings(card);
       },
-      { cardId },
+      { cardId, intentKey },
     );
+    if (intentKey !== undefined) this.answeredIntents.set(intentKey, eventId);
   }
 
   private burySiblings(card: Card) {
@@ -924,8 +1053,26 @@ export class Collection {
     return Math.round((ease || 0) * 1000);
   }
 
-  private addRevlog(r: Omit<Revlog, 'id'>) {
-    this.put('revlog', { ...r, id: this.newId() });
+  /**
+   * Records a review event. The eventId is generated before the local
+   * mutation is applied (answer() passes its own); manual revlog rows get a
+   * fresh one here. deviceSequence is incremented and persisted in meta in
+   * the same flush batch as the revlog row, so the counter and the event land
+   * in one IndexedDB transaction.
+   */
+  private addRevlog(
+    r: Omit<Revlog, 'id' | 'eventId' | 'deviceId' | 'deviceSequence' | 'v'>,
+    eventId = newUuid(),
+  ) {
+    this.deviceSequence += 1;
+    this.queuePut('meta', 'deviceSequence', { key: 'deviceSequence', value: this.deviceSequence });
+    this.put('revlog', {
+      ...r,
+      id: this.newId(),
+      eventId,
+      deviceId: this.deviceId,
+      deviceSequence: this.deviceSequence,
+    });
   }
 
   // ---------- card actions ----------
@@ -1097,6 +1244,9 @@ export class Collection {
       const now = this.clock();
       const note: Note = {
         id: this.newId(),
+        uid: newUuid(),
+        rev: 1,
+        v: SCHEMA_VERSION,
         guid: guid ?? randomGuid(),
         notetypeId,
         fields: [...fields],
@@ -1113,6 +1263,9 @@ export class Collection {
   newCard(noteId: number, deckId: number, ord: number, pos: number): Card {
     return {
       id: this.newId(),
+      uid: newUuid(),
+      rev: 1,
+      v: SCHEMA_VERSION,
       noteId,
       deckId,
       ord,
@@ -1295,7 +1448,7 @@ export class Collection {
   createFiltered(name: string, spec: FilteredSpec): Deck {
     let finalName = name;
     for (let i = 2; this.deckByName(finalName); i++) finalName = `${name} ${i}`;
-    const deck: Deck = { id: this.newId(), name: finalName, configId: DEFAULT_CONFIG_ID, dyn: spec, mod: this.clock() };
+    const deck: Deck = { id: this.newId(), uid: newUuid(), rev: 1, v: SCHEMA_VERSION, name: finalName, configId: DEFAULT_CONFIG_ID, dyn: spec, mod: this.clock() };
     this.transact('Create filtered deck', () => {
       this.put('decks', deck);
       this.rebuildFiltered(deck.id);
