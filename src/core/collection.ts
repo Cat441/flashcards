@@ -916,12 +916,19 @@ export class Collection {
   /**
    * Answers a card. `intentId` identifies the user tap (one id per card
    * showing, supplied by the study screen); a re-fired answer for the same
-   * tap — double-tap, double keypress before the re-render — returns the
+   * tap - double-tap, double keypress before the re-render - returns the
    * already-created event instead of writing a second revlog row. A genuine
    * second rating of the same card gets a new intent id and counts twice.
    * The review event's id is generated before the local mutation is applied.
+   *
+   * Durability: the mutation applies synchronously in memory, then this
+   * awaits flush(), so the returned promise resolves only after the card,
+   * revlog row, deck counters, and deviceSequence have committed to
+   * IndexedDB in one write. The study screen advances without awaiting this
+   * promise, so a slow disk never blocks the next card; the write itself is
+   * issued here, with no 150 ms debounce window left behind.
    */
-  answer(cardId: number, rating: Rating, timeMs: number, session?: StudySession, intentId?: string) {
+  async answer(cardId: number, rating: Rating, timeMs: number, session?: StudySession, intentId?: string): Promise<void> {
     const card = this.cards.get(cardId);
     if (!card) return;
     const intentKey = intentId === undefined ? undefined : `${cardId}:${intentId}`;
@@ -1006,6 +1013,7 @@ export class Collection {
       { cardId, intentKey },
     );
     if (intentKey !== undefined) this.answeredIntents.set(intentKey, eventId);
+    await this.flush();
   }
 
   private burySiblings(card: Card) {

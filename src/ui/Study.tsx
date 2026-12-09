@@ -80,7 +80,13 @@ export function Study({ deckId }: { deckId: number }) {
     const card = cur();
     if (!card || !showRef.current) return;
     const note = col.notes.get(card.noteId);
-    col.answer(card.id, rating, Math.min(Date.now() - shownAt.current, MAX_ANSWER_MS), session, intentRef.current);
+    // The review applies in memory synchronously and is flushed to IndexedDB
+    // before answer() resolves; the next card shows immediately without
+    // waiting on the disk write. A failed flush is surfaced instead of
+    // failing silently: the review stays in memory for this session.
+    void col
+      .answer(card.id, rating, Math.min(Date.now() - shownAt.current, MAX_ANSWER_MS), session, intentRef.current)
+      .catch(() => toast('Review could not be saved. It may be lost if the app closes.'));
     const leech = col.hasTag(card.noteId, 'leech') && !note?.tags.includes('leech');
     if (leech) toast(col.cards.get(card.id)?.suspended ? 'Card is a leech and was suspended' : 'Card is a leech');
     advance();
