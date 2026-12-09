@@ -283,7 +283,7 @@ export function Presets() {
             const decks = [...col.decks.values()].filter((d) => d.configId === c.id && !d.dyn);
             return (
               <Row
-                sub={`${c.newPerDay} new · ${c.revPerDay} reviews · ${decks.length} deck(s)`}
+                sub={`${c.newPerDay} new · ${c.revPerDay >= 9999 ? 'unlimited reviews' : `${c.revPerDay} reviews`} · ${decks.length} deck(s)`}
                 chevron
                 onClick={() => {
                   const d = decks[0];
