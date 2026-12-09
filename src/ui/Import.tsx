@@ -108,7 +108,6 @@ export function ImportScreen() {
               ref={input}
               type="file"
               id="import-file"
-              accept=".apkg,.colpkg,.anki2,.anki21,.db,.sqlite,.json,.csv,.tsv,.txt"
               style="display:none"
               onChange={(e) => void handle((e.target as HTMLInputElement).files?.[0])}
             />
