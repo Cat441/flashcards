@@ -630,7 +630,7 @@ export class Collection {
         const n = parts.slice(0, i).join('::');
         deck = this.deckByName(n);
         if (!deck) {
-          deck = { id: this.newId(), uid: newUuid(), name: n, configId, mod: this.clock() };
+          deck = { id: this.newId(), uid: newUuid(), rev: 1, v: SCHEMA_VERSION, name: n, configId, mod: this.clock() };
           this.put('decks', deck);
         }
       }
@@ -691,7 +691,7 @@ export class Collection {
 
   addConfig(name: string, base?: DeckConfig): DeckConfig {
     const conf: DeckConfig = {
-      ...CLONE(base ?? { ...DEFAULT_CONFIG, id: 0, name: '', mod: 0 }),
+      ...CLONE(base ?? { ...DEFAULT_CONFIG, id: 0, uid: newUuid(), rev: 1, v: SCHEMA_VERSION, name: '', mod: 0 }),
       id: this.newId(),
       // A cloned preset is a new entity: fresh uid and a fresh revision history.
       uid: newUuid(),
@@ -1244,6 +1244,8 @@ export class Collection {
       const note: Note = {
         id: this.newId(),
         uid: newUuid(),
+        rev: 1,
+        v: SCHEMA_VERSION,
         guid: guid ?? randomGuid(),
         notetypeId,
         fields: [...fields],
@@ -1261,6 +1263,8 @@ export class Collection {
     return {
       id: this.newId(),
       uid: newUuid(),
+      rev: 1,
+      v: SCHEMA_VERSION,
       noteId,
       deckId,
       ord,
@@ -1443,7 +1447,7 @@ export class Collection {
   createFiltered(name: string, spec: FilteredSpec): Deck {
     let finalName = name;
     for (let i = 2; this.deckByName(finalName); i++) finalName = `${name} ${i}`;
-    const deck: Deck = { id: this.newId(), uid: newUuid(), name: finalName, configId: DEFAULT_CONFIG_ID, dyn: spec, mod: this.clock() };
+    const deck: Deck = { id: this.newId(), uid: newUuid(), rev: 1, v: SCHEMA_VERSION, name: finalName, configId: DEFAULT_CONFIG_ID, dyn: spec, mod: this.clock() };
     this.transact('Create filtered deck', () => {
       this.put('decks', deck);
       this.rebuildFiltered(deck.id);
