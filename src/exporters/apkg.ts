@@ -72,6 +72,43 @@ export interface ApkgExportResult {
   mediaNames: string[];
 }
 
+export interface ColpkgExportResult {
+  bytes: Uint8Array;
+  filename: string;
+  decks: number;
+  configs: number;
+  notes: number;
+  cards: number;
+  revlog: number;
+  media: number;
+  mediaNames: string[];
+}
+
+/** Zips a built database in the legacy package shape (#30): `collection.anki2` plus the JSON media manifest and numbered media entries. */
+function zipPackage(built: BuiltApkg): Uint8Array {
+  const entries: Record<string, Uint8Array> = { 'collection.anki2': built.dbBytes };
+  if (built.media.length) {
+    entries['media'] = new TextEncoder().encode(JSON.stringify(built.mediaManifest));
+    built.media.forEach((m, i) => {
+      entries[String(i)] = m.bytes;
+    });
+  }
+  return zipSync(entries);
+}
+
+/** Media referenced by `notes`, loaded from the collection (same rule as the deck export). */
+async function loadReferencedMedia(col: Collection, notes: Note[]): Promise<ApkgMediaFile[]> {
+  const refs = referencedMediaNames(notes);
+  const media: ApkgMediaFile[] = [];
+  for (const name of [...refs].sort()) {
+    if (!col.mediaNames.has(name)) continue;
+    const blob = await col.getMedia(name);
+    if (!blob) continue;
+    media.push({ name, bytes: new Uint8Array(await blob.arrayBuffer()) });
+  }
+  return media;
+}
+
 // Tables and indexes verbatim from rslib/src/storage/schema11.sql
 // (the INSERT INTO col default row is omitted; buildAnki2 writes its own).
 const SCHEMA_11_SQL = `
@@ -513,10 +550,8 @@ function deckJson(d: Deck): Record<string, unknown> {
  * length (rslib/src/deckconfig/schema11.rs: `fsrsWeights` is the FSRS-4.5
  * vector, `fsrsParams5` the FSRS-5 vector, `fsrsParams6` the FSRS-6
  * vector; Anki keeps one vector per slot). The importer's `mapConfig`
- * reads `fsrsParams6` else `fsrsWeights`, so a 19-weight vector is
- * Anki-readable but not yet picked up by this app's legacy import — a
- * pre-existing import gap, not papered over here by writing the weights
- * into the wrong slot.
+ * reads the same three slots in the same order, so a vector of any
+ * length round-trips through the slot it was written to.
  */
 function fsrsSlot(params: number[]): { key: string; values: number[] } | null {
   if (!params.length) return null;
@@ -785,30 +820,65 @@ export async function exportApkg(col: Collection, deckId: number): Promise<ApkgE
 
   // Only media the exported notes actually reference — not the backup's
   // substring heuristic, and not files that are stored but unreferenced.
-  const refs = referencedMediaNames(notes);
-  const media: ApkgMediaFile[] = [];
-  for (const name of [...refs].sort()) {
-    if (!col.mediaNames.has(name)) continue;
-    const blob = await col.getMedia(name);
-    if (!blob) continue;
-    media.push({ name, bytes: new Uint8Array(await blob.arrayBuffer()) });
-  }
+  const media = await loadReferencedMedia(col, notes);
 
   const built = await buildAnki2(
     { notes, cards, revlog, decks, configs, notetypes, media },
     { rolloverHour: col.settings.rolloverHour, now: col.clock() },
   );
-  const entries: Record<string, Uint8Array> = { 'collection.anki2': built.dbBytes };
-  if (built.media.length) {
-    entries['media'] = new TextEncoder().encode(JSON.stringify(built.mediaManifest));
-    built.media.forEach((m, i) => {
-      entries[String(i)] = m.bytes;
-    });
-  }
   return {
-    bytes: zipSync(entries),
+    bytes: zipPackage(built),
     filename: apkgFilename(deck.name),
     deckName: deck.name,
+    notes: notes.length,
+    cards: cards.length,
+    revlog: revlog.length,
+    media: media.length,
+    mediaNames: media.map((m) => m.name),
+  };
+}
+
+// ---------- full-collection export (#31) ----------
+
+function colpkgFilename(nowMs: number): string {
+  return `collection-${new Date(nowMs).toISOString().slice(0, 10)}.colpkg`;
+}
+
+/**
+ * Exports the whole collection as a legacy .colpkg: every deck (including
+ * subdecks, filtered decks, and empty decks), every deck config, every
+ * note type, every note, every card, all revlog for those cards, and the
+ * media the notes reference. Same zip shape as the deck export
+ * (`collection.anki2` + legacy JSON media manifest + numbered media
+ * entries), which Anki Desktop's colpkg import accepts as a Legacy1
+ * package (rslib/src/import_export/package/meta.rs `Meta::from_archive`:
+ * no `meta` file and no `collection.anki21` means Legacy1, whose
+ * collection file is `collection.anki2` and whose schema is V11; the
+ * database is then opened and upgraded by `CollectionBuilder` in
+ * colpkg/import.rs `check_collection_and_mod_schema`). The restore path
+ * is the existing `importApkg`, the same reader as for .apkg files.
+ */
+export async function exportColpkg(col: Collection): Promise<ColpkgExportResult> {
+  const decks = [...col.decks.values()];
+  const configs = [...col.configs.values()];
+  const notetypes = [...col.notetypes.values()];
+  const notes = [...col.notes.values()];
+  const cards = [...col.cards.values()].filter((c) => col.notes.has(c.noteId));
+  const cardIds = new Set(cards.map((c) => c.id));
+  const revlog = [...col.revlog.values()].filter((r) => cardIds.has(r.cardId));
+  // Only media the notes actually reference — not files that are stored
+  // but unreferenced (same rule as the deck export).
+  const media = await loadReferencedMedia(col, notes);
+
+  const built = await buildAnki2(
+    { notes, cards, revlog, decks, configs, notetypes, media },
+    { rolloverHour: col.settings.rolloverHour, now: col.clock() },
+  );
+  return {
+    bytes: zipPackage(built),
+    filename: colpkgFilename(col.clock()),
+    decks: decks.length,
+    configs: configs.length,
     notes: notes.length,
     cards: cards.length,
     revlog: revlog.length,

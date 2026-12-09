@@ -262,6 +262,26 @@ function ApkgExport() {
           <div class="sub">Anki package incl. scheduling, review history and media. Import it into Anki.</div>
         </div>
       </button>
+      <button
+        class="row"
+        onClick={async () => {
+          try {
+            const { exportColpkg } = await import('../exporters/apkg');
+            const r = await exportColpkg(col);
+            // Copy into a fresh Uint8Array so its buffer is a plain
+            // ArrayBuffer, which BlobPart requires.
+            downloadFile(r.filename, new Uint8Array(r.bytes), 'application/zip');
+            toast(`Exported full collection: ${r.cards} cards, ${r.notes} notes, ${r.revlog} reviews, ${r.media} media files`);
+          } catch (e) {
+            toast(isQuotaError(e) ? flushErrorMessage(e) : 'Export failed. Please try again.');
+          }
+        }}
+      >
+        <div class="grow">
+          Export full collection as .colpkg
+          <div class="sub">All decks, options, scheduling, review history and media. Import it into Anki, or restore it here.</div>
+        </div>
+      </button>
     </div>
   );
 }

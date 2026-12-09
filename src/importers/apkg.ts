@@ -506,7 +506,15 @@ function numList(v: unknown, fallback: number[]): number[] {
 
 function mapConfig(c: Json, id: number, now: number): DeckConfig {
   const D = DEFAULT_CONFIG;
-  const params: unknown = Array.isArray(c.fsrsParams6) && c.fsrsParams6.length ? c.fsrsParams6 : c.fsrsWeights;
+  // FSRS weights: prefer the FSRS-6 vector, then FSRS-5, then FSRS-4.5 —
+  // the same slots the exporter writes, so a 19-weight vector survives
+  // re-import instead of being silently dropped (#31).
+  const fsrsSlot = [c.fsrsParams6, c.fsrsParams5, c.fsrsWeights].find(
+    (v) => Array.isArray(v) && v.length,
+  );
+  const params: unknown = fsrsSlot;
+  const gather = num(c.newGatherPriority, 0);
+  const mix = num(c.newMix, 0);
   return {
     ...structuredClone(D),
     id,
@@ -531,7 +539,15 @@ function mapConfig(c: Json, id: number, now: number): DeckConfig {
     leechAction: c.lapse?.leechAction === 0 ? 'suspend' : 'tag',
     buryNew: c.new?.bury === undefined ? D.buryNew : !!c.new.bury,
     buryReview: c.rev?.bury === undefined ? D.buryReview : !!c.rev.bury,
+    buryInterday: c.buryInterdayLearning === undefined ? D.buryInterday : !!c.buryInterdayLearning,
     newOrder: c.new?.order === 0 ? 'random' : 'due',
+    // Gather priorities 3 (random notes) and 4 (random cards) shuffle the
+    // pool; the rest (deck, position) take cards in order. Review order 8
+    // is random; the rest (day, deck, interval, ease, ...) are ordered.
+    // Same mapping as mapModernConfig.
+    newGather: gather === 3 || gather === 4 ? 'random' : 'deck',
+    reviewSort: num(c.reviewOrder, 0) === 8 ? 'random' : 'due',
+    newMix: mix === 1 ? 'after' : mix === 2 ? 'before' : 'mix',
     desiredRetention: num(c.desiredRetention, D.desiredRetention),
     historicalRetention: num(c.historicalRetention, D.historicalRetention),
     fsrsParams: Array.isArray(params) && params.every((x) => typeof x === 'number') ? (params as number[]) : [],
