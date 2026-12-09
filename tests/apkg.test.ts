@@ -1,6 +1,6 @@
 import { zipSync } from 'fflate';
 import { describe, expect, it } from 'vitest';
-import { Collection } from '../src/core/collection';
+import { Collection, DEFAULT_CONFIG_ID } from '../src/core/collection';
 import { MemoryPersistence } from '../src/core/db';
 import { dayOf } from '../src/core/time';
 import { CardState } from '../src/core/types';
@@ -9,6 +9,8 @@ import {
   importApkg,
   isZstd,
   parseMediaManifest,
+  protoFloat,
+  protoFloatList,
   protoString,
   protoVarint,
   readProto,
@@ -297,5 +299,269 @@ describe('importer helpers', () => {
     expect(parseMediaManifest(manifest)).toEqual(['a.jpg', 'b.mp3']);
     expect(isZstd(new Uint8Array([0x28, 0xb5, 0x2f, 0xfd, 0]))).toBe(true);
     expect(isZstd(new Uint8Array([1, 2, 3, 4]))).toBe(false);
+  });
+});
+
+// ---------- modern schema (.anki21 / .anki21b) ----------
+
+// Minimal protobuf encoder for modern-schema fixtures. Field tags are
+// varints, as in real protobuf output (field numbers above 15 need a
+// two-byte tag).
+function pvarint(n: number): number[] {
+  const out: number[] = [];
+  let v = n;
+  do {
+    let b = v % 128;
+    v = Math.floor(v / 128);
+    if (v > 0) b |= 0x80;
+    out.push(b);
+  } while (v > 0);
+  return out;
+}
+const ptag = (field: number, wire: number) => pvarint((field << 3) | wire);
+const pfieldVarint = (field: number, value: number) => [...ptag(field, 0), ...pvarint(value)];
+const pfieldBytes = (field: number, payload: number[] | Uint8Array) => {
+  const p = [...payload];
+  return [...ptag(field, 2), ...pvarint(p.length), ...p];
+};
+const pfieldString = (field: number, s: string) => pfieldBytes(field, [...new TextEncoder().encode(s)]);
+function pfieldFloat(field: number, value: number): number[] {
+  const buf = new ArrayBuffer(4);
+  new DataView(buf).setFloat32(0, value, true);
+  return [...ptag(field, 5), ...new Uint8Array(buf)];
+}
+function pfieldFloats(field: number, values: number[]): number[] {
+  const buf = new ArrayBuffer(4 * values.length);
+  const view = new DataView(buf);
+  values.forEach((v, i) => view.setFloat32(i * 4, v, true));
+  return pfieldBytes(field, [...new Uint8Array(buf)]);
+}
+
+const MODERN_CFG_ID = 7777777777777;
+const MODERN_CFG5_ID = 7777777777778;
+const MODERN_PARENT = 4444444444441;
+const MODERN_CHILD = 4444444444442;
+const ORPHAN_DECK = 4444444444443;
+const MODERN_FIVE_DECK = 3333333333340;
+
+const FSRS6 = [
+  0.4023, 1.0692, 3.2101, 14.1023, 5.2134, 1.2298, 0.8975, 0.031, 1.6474, 0.1367, 1.0461, 2.1072, 0.0793,
+  0.3246, 1.587, 0.2272, 2.8755, 0.31, 0.72, 0.12, 0.15,
+];
+const FSRS5 = [
+  0.4023, 1.0692, 3.2101, 14.1023, 5.2134, 1.2298, 0.8975, 0.031, 1.6474, 0.1367, 1.0461, 2.1072, 0.0793,
+  0.3246, 1.587, 0.2272, 2.8755, 0.31, 0.72,
+];
+
+// Full DeckConfig.config: every mapped field set (field numbers from
+// proto/anki/deck_config.proto).
+const MODERN_CFG_FIELDS = [
+  ...pfieldFloats(1, [1, 5, 15]), // learn_steps (minutes)
+  ...pfieldFloats(2, [10, 20]), // relearn_steps
+  ...pfieldFloats(6, FSRS6), // fsrs_params_6
+  ...pfieldVarint(9, 5), // new_per_day
+  ...pfieldVarint(10, 77), // reviews_per_day
+  ...pfieldFloat(11, 2.3), // initial_ease
+  ...pfieldFloat(12, 1.4), // easy_multiplier
+  ...pfieldFloat(13, 1.15), // hard_multiplier
+  ...pfieldFloat(14, 0.5), // lapse_multiplier
+  ...pfieldFloat(15, 0.95), // interval_multiplier
+  ...pfieldVarint(16, 1000), // maximum_review_interval
+  ...pfieldVarint(17, 2), // minimum_lapse_interval
+  ...pfieldVarint(18, 2), // graduating_interval_good
+  ...pfieldVarint(19, 6), // graduating_interval_easy
+  ...pfieldVarint(20, 1), // new_card_insert_order: random
+  ...pfieldVarint(21, 0), // leech_action: suspend
+  ...pfieldVarint(22, 4), // leech_threshold
+  ...pfieldVarint(27, 1), // bury_new
+  ...pfieldVarint(28, 0), // bury_reviews
+  ...pfieldVarint(29, 1), // bury_interday_learning
+  ...pfieldVarint(30, 1), // new_mix: after reviews
+  ...pfieldVarint(32, 0), // new_card_sort_order: template
+  ...pfieldVarint(33, 8), // review_order: random
+  ...pfieldVarint(34, 4), // new_card_gather_priority: random cards
+  ...pfieldFloat(37, 0.85), // desired_retention
+  ...pfieldFloat(40, 0.88), // historical_retention
+];
+// Only an FSRS-5 vector and a per-day limit: everything else is absent,
+// so it reads as its proto3 default.
+const MODERN_CFG5_FIELDS = [...pfieldFloats(5, FSRS5), ...pfieldVarint(9, 12)];
+
+function deckConfigBlob(id: number, name: string, cfgFields: number[]): Uint8Array {
+  return new Uint8Array([...pfieldVarint(1, id), ...pfieldString(2, name), ...pfieldBytes(5, cfgFields)]);
+}
+
+/** Deck.KindContainer: normal (field 1) with Normal.config_id (field 1). */
+const deckKind = (configId: number) => new Uint8Array(pfieldBytes(1, pfieldVarint(1, configId)));
+/** Deck.KindContainer: filtered (field 2), empty Filtered message. */
+const filteredKind = () => new Uint8Array(pfieldBytes(2, []));
+
+async function buildModernApkg(opts: { deckConfigTable?: boolean } = {}): Promise<Uint8Array> {
+  const SQL = await getSql();
+  const db = new SQL.Database();
+  db.run(`CREATE TABLE col (id integer primary key, crt integer, mod integer, scm integer, ver integer, dty integer, usn integer, ls integer, conf text, models text, decks text, dconf text, tags text);
+CREATE TABLE notetypes (id integer NOT NULL PRIMARY KEY, name text NOT NULL, mtime_secs integer NOT NULL, usn integer NOT NULL, config blob NOT NULL);
+CREATE TABLE fields (ntid integer NOT NULL, ord integer NOT NULL, name text NOT NULL, config blob NOT NULL, PRIMARY KEY (ntid, ord));
+CREATE TABLE templates (ntid integer NOT NULL, ord integer NOT NULL, name text NOT NULL, mtime_secs integer NOT NULL, usn integer NOT NULL, config blob NOT NULL, PRIMARY KEY (ntid, ord));
+CREATE TABLE decks (id integer PRIMARY KEY NOT NULL, name text NOT NULL, mtime_secs integer NOT NULL, usn integer NOT NULL, common blob NOT NULL, kind blob NOT NULL);
+${opts.deckConfigTable === false ? '' : 'CREATE TABLE deck_config (id integer PRIMARY KEY NOT NULL, name text NOT NULL, mtime_secs integer NOT NULL, usn integer NOT NULL, config blob NOT NULL);'}
+CREATE TABLE notes (id integer primary key, guid text, mid integer, mod integer, usn integer, tags text, flds text, sfld integer, csum integer, flags integer, data text);
+CREATE TABLE cards (id integer primary key, nid integer, did integer, ord integer, mod integer, usn integer, type integer, queue integer, due integer, ivl integer, factor integer, reps integer, lapses integer, left integer, odue integer, odid integer, flags integer, data text);
+CREATE TABLE revlog (id integer primary key, cid integer, usn integer, ease integer, ivl integer, lastIvl integer, factor integer, time integer, type integer);
+CREATE TABLE graves (usn integer, oid integer, type integer);`);
+  db.run('INSERT INTO col VALUES (1, ?, 0, 0, 18, 0, 0, 0, "{}", "{}", "{}", "{}", "{}")', [CRT]);
+
+  const ntConfig = new Uint8Array([
+    ...pfieldVarint(1, 0),
+    ...pfieldVarint(2, 0),
+    ...pfieldString(3, '.card { color: blue; }'),
+  ]);
+  const tmplConfig = new Uint8Array([
+    ...pfieldString(1, '{{Front}}'),
+    ...pfieldString(2, '{{FrontSide}}<hr id=answer>{{Back}}'),
+  ]);
+  db.run('INSERT INTO notetypes VALUES (?, ?, 0, 0, ?)', [BASIC_ID, 'Basic Modern', ntConfig]);
+  db.run('INSERT INTO fields VALUES (?, ?, ?, ?)', [BASIC_ID, 0, 'Front', new Uint8Array(0)]);
+  db.run('INSERT INTO fields VALUES (?, ?, ?, ?)', [BASIC_ID, 1, 'Back', new Uint8Array(0)]);
+  db.run('INSERT INTO templates VALUES (?, ?, ?, 0, 0, ?)', [BASIC_ID, 0, 'Card 1', tmplConfig]);
+
+  if (opts.deckConfigTable !== false) {
+    db.run('INSERT INTO deck_config VALUES (?, ?, 0, 0, ?)', [
+      MODERN_CFG_ID,
+      'Modern Custom',
+      deckConfigBlob(MODERN_CFG_ID, 'Modern Custom', MODERN_CFG_FIELDS),
+    ]);
+    db.run('INSERT INTO deck_config VALUES (?, ?, 0, 0, ?)', [
+      MODERN_CFG5_ID,
+      'FSRS5 Fallback',
+      deckConfigBlob(MODERN_CFG5_ID, 'FSRS5 Fallback', MODERN_CFG5_FIELDS),
+    ]);
+  }
+
+  const empty = new Uint8Array(0);
+  db.run('INSERT INTO decks VALUES (?, ?, 0, 0, ?, ?)', [MODERN_PARENT, 'Modern Parent', empty, deckKind(MODERN_CFG_ID)]);
+  db.run('INSERT INTO decks VALUES (?, ?, 0, 0, ?, ?)', [
+    MODERN_CHILD,
+    'Modern Parent\x1fModern Child',
+    empty,
+    deckKind(MODERN_CFG_ID),
+  ]);
+  db.run('INSERT INTO decks VALUES (?, ?, 0, 0, ?, ?)', [MODERN_FIVE_DECK, 'Modern Five', empty, deckKind(MODERN_CFG5_ID)]);
+  db.run('INSERT INTO decks VALUES (?, ?, 0, 0, ?, ?)', [ORPHAN_DECK, 'Orphan', empty, deckKind(9999999999999)]);
+  db.run('INSERT INTO decks VALUES (?, ?, 0, 0, ?, ?)', [3333333333341, 'Filtered Modern', empty, filteredKind()]);
+
+  db.run('INSERT INTO notes VALUES (?, ?, ?, 1700000000, 0, ?, ?, 0, 0, 0, "")', [
+    1700000000001, 'g-mod-new', BASIC_ID, '', 'Q modern\x1fA modern',
+  ]);
+  db.run('INSERT INTO notes VALUES (?, ?, ?, 1700000000, 0, ?, ?, 0, 0, 0, "")', [
+    1700000000002, 'g-mod-rev', BASIC_ID, '', 'Q rev\x1fA rev',
+  ]);
+  db.run('INSERT INTO cards VALUES (?, ?, ?, ?, 1700000000, 0, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)', [
+    1800000000001, 1700000000001, MODERN_CHILD, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, '',
+  ]);
+  db.run('INSERT INTO cards VALUES (?, ?, ?, ?, 1700000000, 0, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)', [
+    1800000000002, 1700000000002, MODERN_PARENT, 0, 2, 2, 100, 21, 2350, 5, 1, 0, 0, '',
+  ]);
+  db.run('INSERT INTO revlog VALUES (?, ?, 0, ?, ?, ?, ?, ?, ?)', [1750000001000, 1800000000002, 3, 21, 10, 2350, 4000, 1]);
+
+  const dbBytes = db.export();
+  db.close();
+  // Plain (non-zstd) SQLite in a collection.anki21 entry, which the
+  // importer accepts the same way it accepts a zstd one.
+  return zipSync({ 'collection.anki21': dbBytes });
+}
+
+describe('importApkg (modern schema)', () => {
+  it('imports modern deck options, FSRS weights and desired retention', async () => {
+    const col = await freshCol();
+    const res = await importApkg(col, await buildModernApkg());
+
+    expect(res).toMatchObject({ format: 'anki21', notesAdded: 2, cards: 2, revlog: 1 });
+
+    const child = col.deckByName('Modern Parent::Modern Child');
+    expect(child).toBeDefined();
+    expect(child!.configId).toBe(MODERN_CFG_ID);
+    const cfg = col.configs.get(child!.configId)!;
+    expect(cfg.name).toBe('Modern Custom');
+    expect(cfg).toMatchObject({
+      newPerDay: 5,
+      revPerDay: 77,
+      learnSteps: [1, 5, 15],
+      relearnSteps: [10, 20],
+      graduatingIvl: 2,
+      easyIvl: 6,
+      maxIvl: 1000,
+      minIvl: 2,
+      leechThreshold: 4,
+      leechAction: 'suspend',
+      buryNew: true,
+      buryReview: false,
+      buryInterday: true,
+      newOrder: 'random',
+      newMix: 'after',
+      newGather: 'random',
+      reviewSort: 'random',
+    });
+    expect(cfg.startingEase).toBeCloseTo(2.3);
+    expect(cfg.easyBonus).toBeCloseTo(1.4);
+    expect(cfg.hardFactor).toBeCloseTo(1.15);
+    expect(cfg.lapseMult).toBeCloseTo(0.5);
+    expect(cfg.ivlModifier).toBeCloseTo(0.95);
+    expect(cfg.desiredRetention).toBeCloseTo(0.85);
+    expect(cfg.historicalRetention).toBeCloseTo(0.88);
+    // FSRS weights preserved exactly (float32 values, as stored).
+    expect(cfg.fsrsParams).toEqual(FSRS6.map((x) => Math.fround(x)));
+
+    // FSRS-5 vector is used when no FSRS-6 vector is stored; absent fields
+    // read as their proto3 defaults (with the app default where 0 is unusable).
+    const five = col.deckByName('Modern Five')!;
+    const cfg5 = col.configs.get(five.configId)!;
+    expect(cfg5.name).toBe('FSRS5 Fallback');
+    expect(cfg5.fsrsParams).toEqual(FSRS5.map((x) => Math.fround(x)));
+    expect(cfg5).toMatchObject({
+      newPerDay: 12,
+      revPerDay: 0,
+      learnSteps: [],
+      desiredRetention: 0.9,
+      maxIvl: 36500,
+      leechAction: 'suspend',
+      buryNew: false,
+      newOrder: 'due',
+      newMix: 'mix',
+    });
+
+    // A deck whose config row is missing keeps the default options, and the
+    // import says so instead of dropping it silently.
+    const orphan = col.deckByName('Orphan')!;
+    expect(orphan.configId).toBe(DEFAULT_CONFIG_ID);
+    expect(res.skipped.some((s) => s.kind === 'deck' && s.label === 'Orphan')).toBe(true);
+    expect(col.deckByName('Filtered Modern')).toBeUndefined();
+
+    // Cards land in their decks; the review card keeps its due date.
+    expect(col.cards.get(1800000000001)!.deckId).toBe(child!.id);
+    const review = col.cards.get(1800000000002)!;
+    expect(review.state).toBe(CardState.Review);
+    expect(review.due).toBe(CRT_DAY + 100);
+  });
+
+  it('falls back to defaults when the deck_config table is absent', async () => {
+    const col = await freshCol();
+    const res = await importApkg(col, await buildModernApkg({ deckConfigTable: false }));
+
+    expect(res).toMatchObject({ format: 'anki21', notesAdded: 2, cards: 2 });
+    expect(res.partial).toBe(true);
+    expect(res.skipped.some((s) => s.kind === 'deck' && s.label === 'Deck options')).toBe(true);
+    const child = col.deckByName('Modern Parent::Modern Child')!;
+    expect(child.configId).toBe(DEFAULT_CONFIG_ID);
+    expect(col.configs.get(child.configId)!.name).toBe('Default');
+  });
+
+  it('reads protobuf floats, packed and unpacked', () => {
+    const msg = new Uint8Array([...pfieldFloat(1, 2.5), ...pfieldFloats(2, [1, 10]), ...pfieldFloat(2, 20)]);
+    const f = readProto(msg);
+    expect(protoFloat(f, 1)).toBeCloseTo(2.5);
+    expect(protoFloatList(f, 2)).toEqual([1, 10, 20]);
+    expect(protoFloat(f, 9)).toBeUndefined();
+    expect(protoFloatList(f, 9)).toEqual([]);
   });
 });
