@@ -160,8 +160,9 @@ export class Collection {
     const dev = meta.find((m) => m.key === 'device')?.value as { deviceId?: string } | undefined;
     this.deviceId = dev?.deviceId ?? newUuid();
     if (!dev?.deviceId) this.queuePut('meta', 'device', { key: 'device', value: { deviceId: this.deviceId } });
-    const seq = meta.find((m) => m.key === 'deviceSequence')?.value as { value?: number } | undefined;
-    this.deviceSequence = seq?.value ?? 0;
+    // The deviceSequence row stores the counter itself as the meta value.
+    const seq = meta.find((m) => m.key === 'deviceSequence')?.value;
+    this.deviceSequence = typeof seq === 'number' ? seq : 0;
     this.localMeta = (meta.find((m) => m.key === 'local')?.value as Record<string, unknown>) ?? {};
     const mediaNames = (this.persistence as { mediaNames?: () => Promise<string[]> }).mediaNames;
     if (mediaNames) this.mediaNames = new Set(await mediaNames.call(this.persistence));
