@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { Collection } from '../src/core/collection';
 import { MemoryPersistence } from '../src/core/db';
+import { DEFAULT_W } from '../src/core/fsrs';
 import { NT_BASIC, NT_REVERSED } from '../src/core/notetypes';
 import { CardState } from '../src/core/types';
 
@@ -241,5 +242,78 @@ describe('tutorial seen flag', () => {
     expect(col.settings.tutorialSeen).toBe(false);
     col.saveSettings({ tutorialSeen: true });
     expect(col.settings.tutorialSeen).toBe(true);
+  });
+});
+
+describe('revlog factor records shifted FSRS difficulty', () => {
+  function lastFactor(col: Collection): number {
+    const entries = [...col.revlog.values()];
+    return entries[entries.length - 1].factor;
+  }
+
+  it('writes shifted difficulty for a known post-answer difficulty (D=5 -> 544)', async () => {
+    const { col, deck } = await make(1);
+    // Weights whose initial difficulty for Hard is exactly 5: initDifficulty(w, 2)
+    // = w[4] - exp(w[5]) + 1, so w[4] = 4 + exp(w[5]) gives D=5.
+    const weights = [...DEFAULT_W];
+    weights[4] = 4 + Math.exp(DEFAULT_W[5]);
+    col.saveConfig({ ...col.configFor(deck.id), fsrsParams: weights });
+    const s = col.startSession(deck.id);
+    const n = col.nextCard(s);
+    if (n.kind !== 'card') throw new Error('expected card');
+    col.answer(n.card.id, 2, 1000, s);
+    expect(col.cards.get(n.card.id)!.difficulty).toBeCloseTo(5, 10);
+    // (5-1)/9 + 0.1 = 0.5444... -> 544, not ease x 1000 (a new card's ease is 0).
+    expect(lastFactor(col)).toBe(544);
+  });
+
+  it('writes 100 for difficulty 1 and 1100 for difficulty 10', async () => {
+    // Easy on a new card: initial difficulty is below 1 with default weights, clamped to 1.
+    const { col, deck } = await make(1);
+    const s = col.startSession(deck.id);
+    const n = col.nextCard(s);
+    if (n.kind !== 'card') throw new Error('expected card');
+    col.answer(n.card.id, 4, 1000, s);
+    expect(col.cards.get(n.card.id)!.difficulty).toBe(1);
+    expect(lastFactor(col)).toBe(100);
+
+    // Again on a new card with w[4] = 10: initial difficulty is exactly 10.
+    const second = await make(1);
+    const weights = [...DEFAULT_W];
+    weights[4] = 10;
+    second.col.saveConfig({ ...second.col.configFor(second.deck.id), fsrsParams: weights });
+    const s2 = second.col.startSession(second.deck.id);
+    const n2 = second.col.nextCard(s2);
+    if (n2.kind !== 'card') throw new Error('expected card');
+    second.col.answer(n2.card.id, 1, 1000, s2);
+    expect(second.col.cards.get(n2.card.id)!.difficulty).toBe(10);
+    expect(lastFactor(second.col)).toBe(1100);
+  });
+
+  it('keeps ease x 1000 under the SM-2 scheduler', async () => {
+    const { col, deck } = await make(1);
+    col.saveSettings({ scheduler: 'sm2' });
+    const s = col.startSession(deck.id);
+    const n = col.nextCard(s);
+    if (n.kind !== 'card') throw new Error('expected card');
+    col.answer(n.card.id, 4, 1000, s);
+    expect(col.cards.get(n.card.id)!.ease).toBe(2.5);
+    expect(lastFactor(col)).toBe(2500);
+  });
+
+  it('preview answers use the card’s stored difficulty in FSRS mode', async () => {
+    const { col } = await make(1);
+    const card = [...col.cards.values()][0];
+    col.bulk('setup', (api) => {
+      api.putCard({ ...card, state: CardState.Review, ivl: 5, ease: 2.5, stability: 10, difficulty: 5, due: col.today });
+    });
+    const f = col.createFiltered('Preview', { search: 'q0', limit: 10, order: 'added', reschedule: false });
+    const inF = [...col.cards.values()].filter((c) => c.deckId === f.id);
+    expect(inF).toHaveLength(1);
+    const s = col.startSession(f.id);
+    const n = col.nextCard(s);
+    if (n.kind !== 'card') throw new Error('expected card');
+    col.answer(n.card.id, 3, 1000, s);
+    expect(lastFactor(col)).toBe(544);
   });
 });

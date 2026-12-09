@@ -17,7 +17,7 @@ import { DEFAULT_CONFIG, nextStates, type Outcome, type SchedContext, elapsedDay
 import { builtinNotetypes } from './notetypes';
 import { cardOrdinals } from './template';
 import { compileSearch, type SearchEnv } from './search';
-import { normalizeWeights, retrievability } from './fsrs';
+import { difficultyShifted, normalizeWeights, retrievability } from './fsrs';
 
 export const DEFAULT_DECK_ID = 1;
 export const DEFAULT_CONFIG_ID = 1;
@@ -822,7 +822,7 @@ export class Collection {
             ease: rating,
             ivl: 0,
             lastIvl: card.ivl,
-            factor: Math.round(card.ease * 1000),
+            factor: this.revlogFactor(card.difficulty, card.ease),
             time: timeMs,
             type: RevlogType.Filtered,
           });
@@ -847,7 +847,7 @@ export class Collection {
           ease: rating,
           ivl: outcome.revlogIvl,
           lastIvl: outcome.lastIvl,
-          factor: Math.round((next.ease || 0) * 1000),
+          factor: this.revlogFactor(next.difficulty, next.ease),
           time: timeMs,
           type: early ? RevlogType.Filtered : outcome.revlogType,
           stability: next.stability,
@@ -907,6 +907,21 @@ export class Collection {
     delete next.odid;
     delete next.odue;
     return next;
+  }
+
+  /**
+   * Revlog `factor` for an answer: Anki stores the shifted FSRS difficulty
+   * ((D-1)/9 + 0.1) x 1000 when an FSRS memory state exists for the reviewed
+   * card, else the ease factor x 1000. The SM-2 scheduler always takes the
+   * ease branch, as before. `difficulty` is the post-answer difficulty on the
+   * answer path, and the card's stored difficulty on the preview path (a
+   * preview answer computes no new state).
+   */
+  private revlogFactor(difficulty: number | undefined, ease: number): number {
+    if (this.settings.scheduler === 'fsrs' && difficulty !== undefined) {
+      return Math.round(difficultyShifted(difficulty) * 1000);
+    }
+    return Math.round((ease || 0) * 1000);
   }
 
   private addRevlog(r: Omit<Revlog, 'id'>) {

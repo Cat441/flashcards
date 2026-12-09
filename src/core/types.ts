@@ -167,7 +167,7 @@ export interface Revlog {
   /** New interval: positive days, negative seconds (learning). */
   ivl: number;
   lastIvl: number;
-  /** Ease factor * 1000 (SM-2) or difficulty * 1000 after the review (FSRS). */
+  /** Ease factor * 1000 (SM-2), or shifted FSRS difficulty * 1000 after the review: ((D-1)/9 + 0.1) * 1000, range 100-1100. */
   factor: number;
   /** Milliseconds spent answering. */
   time: number;
