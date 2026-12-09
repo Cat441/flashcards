@@ -57,7 +57,7 @@ export async function deckMenu(node: DeckNode) {
       },
     },
     {
-      label: 'Export notes (.txt)',
+      label: "Export this deck's notes",
       run: () => {
         const ids = new Set(col.deckAndChildren(d.id).map((x) => x.id));
         const cards = [...col.cards.values()].filter((c) => ids.has(c.deckId) || (c.odid !== undefined && ids.has(c.odid)));
@@ -144,7 +144,6 @@ export function DeckList() {
         },
       },
       { label: 'Create filtered deck', run: () => navigate('filtered/new') },
-      { label: 'Import file', run: () => navigate('import') },
     ]);
 
   return (
