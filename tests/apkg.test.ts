@@ -3,11 +3,13 @@ import { describe, expect, it } from 'vitest';
 import { Collection, DEFAULT_CONFIG_ID } from '../src/core/collection';
 import { MemoryPersistence } from '../src/core/db';
 import { dayOf } from '../src/core/time';
-import { CardState } from '../src/core/types';
+import { CardState, type FilteredOrder } from '../src/core/types';
 import {
   deckNameFromAnki,
+  filteredSpecFromTerms,
   importApkg,
   isZstd,
+  parseLegacySearchTerm,
   parseMediaManifest,
   protoFloat,
   protoFloatList,
@@ -25,8 +27,11 @@ const BASIC_ID = 1111111111111;
 const CLOZE_ID = 2222222222222;
 const PARENT = 3333333333331;
 const CHILD = 3333333333332;
+const FILTERED = 3333333333339;
+const FILTERED_EMPTY = 3333333333338;
 
 async function buildApkg(): Promise<Uint8Array> {
+  const nowSec = Math.floor(Date.now() / 1000);
   const SQL = await getSql();
   const db = new SQL.Database();
   db.run(`CREATE TABLE col (id integer primary key, crt integer, mod integer, scm integer, ver integer, dty integer, usn integer, ls integer, conf text, models text, decks text, dconf text, tags text);
@@ -65,7 +70,14 @@ CREATE TABLE graves (usn integer, oid integer, type integer);`);
     '1': { id: 1, name: 'Default', conf: 1, dyn: 0 },
     [PARENT]: { id: PARENT, name: 'Parent', conf: 7, dyn: 0 },
     [CHILD]: { id: CHILD, name: 'Parent::Child', conf: 7, dyn: 0 },
-    '3333333333339': { id: 3333333333339, name: 'Filtered', dyn: 1 },
+    [FILTERED]: {
+      id: FILTERED,
+      name: 'Filtered',
+      dyn: 1,
+      resched: true,
+      terms: [['deck:Parent', 25, 6]],
+    },
+    [FILTERED_EMPTY]: { id: FILTERED_EMPTY, name: 'Filtered Empty', dyn: 1 },
   };
   const dconf = {
     '1': { id: 1, name: 'Default' },
@@ -92,6 +104,9 @@ CREATE TABLE graves (usn integer, oid integer, type integer);`);
   note(1700000000003, 'g-review', BASIC_ID, ' leech ', ['Q review', 'A review <img src="pic.png">']);
   note(1700000000004, 'g-susp', BASIC_ID, '', ['Q susp', 'A susp']);
   note(1700000000005, 'g-cloze', CLOZE_ID, '', ['{{c1::one}} and {{c2::two}}', 'extra']);
+  note(1700000000006, 'g-filtered', BASIC_ID, '', ['Q filt', 'A filt']);
+  note(1700000000007, 'g-buried-sib', BASIC_ID, '', ['Q buried sib', 'A buried sib']);
+  note(1700000000008, 'g-buried-man', BASIC_ID, '', ['Q buried man', 'A buried man']);
 
   const card = (
     id: number,
@@ -103,10 +118,10 @@ CREATE TABLE graves (usn integer, oid integer, type integer);`);
     due: number,
     ivl: number,
     factor: number,
-    extra: { left?: number; flags?: number; data?: string; reps?: number; lapses?: number } = {},
+    extra: { left?: number; flags?: number; data?: string; reps?: number; lapses?: number; mod?: number; odue?: number; odid?: number } = {},
   ) =>
-    db.run('INSERT INTO cards VALUES (?, ?, ?, ?, 1700000000, 0, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)', [
-      id, nid, did, ord, type, queue, due, ivl, factor, extra.reps ?? 0, extra.lapses ?? 0, extra.left ?? 0, extra.flags ?? 0, extra.data ?? '',
+    db.run('INSERT INTO cards VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', [
+      id, nid, did, ord, extra.mod ?? 1700000000, type, queue, due, ivl, factor, extra.reps ?? 0, extra.lapses ?? 0, extra.left ?? 0, extra.odue ?? 0, extra.odid ?? 0, extra.flags ?? 0, extra.data ?? '',
     ]);
   card(1800000000001, 1700000000001, PARENT, 0, 0, 0, 3, 0, 0);
   card(1800000000002, 1700000000002, CHILD, 0, 1, 1, 1_900_000_000, 0, 0, { left: 1002, reps: 1 });
@@ -119,6 +134,11 @@ CREATE TABLE graves (usn integer, oid integer, type integer);`);
   card(1800000000004, 1700000000004, PARENT, 0, 2, -1, 50, 10, 2500);
   card(1800000000005, 1700000000005, CHILD, 0, 0, 0, 1, 0, 0);
   card(1800000000006, 1700000000005, CHILD, 1, 0, 0, 2, 0, 0);
+  // A review card sitting in the filtered deck (home deck Parent, original due 90).
+  card(1800000000007, 1700000000006, FILTERED, 0, 2, 2, 7, 15, 2350, { odue: 90, odid: PARENT });
+  // Buried cards: sibling-buried just now, manually buried three days ago.
+  card(1800000000008, 1700000000007, PARENT, 0, 2, -2, 50, 10, 2500, { mod: nowSec });
+  card(1800000000009, 1700000000008, PARENT, 0, 2, -3, 60, 12, 2500, { mod: nowSec - 3 * 86400 });
 
   const rl = (id: number, cid: number, ease: number, ivl: number, lastIvl: number, factor: number, time: number, type: number) =>
     db.run('INSERT INTO revlog VALUES (?, ?, 0, ?, ?, ?, ?, ?, ?)', [id, cid, ease, ivl, lastIvl, factor, time, type]);
@@ -147,16 +167,30 @@ describe('importApkg (legacy schema)', () => {
     const progress: string[] = [];
     const res = await importApkg(col, await buildApkg(), { onProgress: (m) => progress.push(m) });
 
-    expect(res).toMatchObject({ format: 'anki2', notesAdded: 5, notesUpdated: 0, cards: 6, revlog: 3, media: 1 });
+    expect(res).toMatchObject({ format: 'anki2', notesAdded: 8, notesUpdated: 0, cards: 9, decks: 4, revlog: 3, media: 1 });
+    expect(res.skipped).toEqual([]);
     expect(progress.length).toBeGreaterThan(0);
 
     const parent = col.deckByName('Parent');
     const child = col.deckByName('Parent::Child');
     expect(parent).toBeDefined();
     expect(child).toBeDefined();
-    expect(col.deckByName('Filtered')).toBeUndefined();
     expect(col.cards.get(1800000000001)!.deckId).toBe(parent!.id);
     expect(col.cards.get(1800000000002)!.deckId).toBe(child!.id);
+
+    // Filtered decks import with their spec, and their cards stay in the
+    // filtered deck with the home deck and original due stored.
+    const filtered = col.deckByName('Filtered')!;
+    expect(filtered.dyn).toEqual({ search: 'deck:Parent', limit: 25, order: 'due', reschedule: true });
+    const fcard = col.cards.get(1800000000007)!;
+    expect(fcard.deckId).toBe(filtered.id);
+    expect(fcard.odid).toBe(parent!.id);
+    expect(fcard.odue).toBe(CRT_DAY + 90);
+    expect(fcard.due).toBe(CRT_DAY + 90);
+    // Due in the future, but a filtered deck shows its cards regardless.
+    expect(col.counts(filtered.id).review).toBe(1);
+    // A filtered deck with no search terms imports with an empty spec.
+    expect(col.deckByName('Filtered Empty')!.dyn).toEqual({ search: '', limit: 0, order: 'due', reschedule: false });
 
     // Deck config mapped from dconf and assigned to the imported decks.
     const cfg = col.configs.get(child!.configId)!;
@@ -176,7 +210,7 @@ describe('importApkg (legacy schema)', () => {
       desiredRetention: 0.85,
     });
 
-    expect(col.notes.size).toBe(5);
+    expect(col.notes.size).toBe(8);
     const n1 = col.notes.get(1700000000001)!;
     expect(n1.tags).toEqual(['foo', 'bar']);
     expect(n1.fields).toEqual(['Q new', 'A new']);
@@ -220,15 +254,37 @@ describe('importApkg (legacy schema)', () => {
     expect(blob === undefined || blob.size === 4).toBe(true);
   });
 
+  it('preserves buried state: sibling vs manual, and clamps a stale buried day to today', async () => {
+    const col = await freshCol();
+    await importApkg(col, await buildApkg());
+
+    const sib = col.cards.get(1800000000008)!;
+    expect(sib.buried).toBe(1);
+    expect(sib.buriedDay).toBe(col.today);
+    const man = col.cards.get(1800000000009)!;
+    expect(man.buried).toBe(2);
+    // Buried three days ago, so without the clamp the buried day would be
+    // in the past and the next load would unbury it before the user sees it.
+    expect(man.buriedDay).toBe(col.today);
+    expect(col.cards.get(1800000000003)!.buried).toBe(0);
+    expect(col.cards.get(1800000000003)!.buriedDay).toBeUndefined();
+
+    // Starting a study session runs the day-rollover unbury; both buried
+    // cards stay buried until the next local rollover.
+    col.startSession(col.deckByName('Parent')!.id);
+    expect(col.cards.get(1800000000008)!.buried).toBe(1);
+    expect(col.cards.get(1800000000009)!.buried).toBe(2);
+  });
+
   it('updates instead of duplicating on re-import and keeps scheduling', async () => {
     const col = await freshCol();
     const apkg = await buildApkg();
     await importApkg(col, apkg);
     const before = col.cards.get(1800000000003)!;
     const res = await importApkg(col, apkg);
-    expect(res).toMatchObject({ notesAdded: 0, notesUpdated: 5, cards: 0, revlog: 0 });
-    expect(col.notes.size).toBe(5);
-    expect(col.cards.size).toBe(6);
+    expect(res).toMatchObject({ notesAdded: 0, notesUpdated: 8, cards: 0, revlog: 0 });
+    expect(col.notes.size).toBe(8);
+    expect(col.cards.size).toBe(9);
     expect(col.revlog.size).toBe(3);
     expect(col.cards.get(1800000000003)).toEqual(before);
     // No duplicate configs/decks either.
@@ -299,6 +355,67 @@ describe('importer helpers', () => {
     expect(parseMediaManifest(manifest)).toEqual(['a.jpg', 'b.mp3']);
     expect(isZstd(new Uint8Array([0x28, 0xb5, 0x2f, 0xfd, 0]))).toBe(true);
     expect(isZstd(new Uint8Array([1, 2, 3, 4]))).toBe(false);
+  });
+
+  it('maps filtered-deck orders to the app spec, reporting the approximations', () => {
+    // Anki SearchTerm.Order values (proto/anki/decks.proto) and the
+    // FilteredOrder each maps to; orders with no exact home fall back and
+    // are reported in the notes.
+    const orders: [number, FilteredOrder][] = [
+      [0, 'due'],
+      [1, 'random'],
+      [2, 'ivlAsc'],
+      [3, 'ivlDesc'],
+      [4, 'lapses'],
+      [5, 'added'],
+      [6, 'due'],
+      [7, 'added'],
+      [8, 'retrievability'],
+      [9, 'retrievability'],
+      [10, 'due'],
+    ];
+    for (const [order, expected] of orders) {
+      const { spec, notes } = filteredSpecFromTerms([{ search: 'is:due', limit: 10, order }], true);
+      expect(spec).toEqual({ search: 'is:due', limit: 10, order: expected, reschedule: true });
+      expect(notes.length).toBe([0, 7, 9, 10].includes(order) ? 1 : 0);
+    }
+    // Only the first search term fits; the rest are reported.
+    const multi = filteredSpecFromTerms(
+      [
+        { search: 'a', limit: 5, order: 6 },
+        { search: 'b', limit: 5, order: 6 },
+        { search: 'c', limit: 5, order: 6 },
+      ],
+      false,
+    );
+    expect(multi.spec.search).toBe('a');
+    expect(multi.notes).toEqual(['2 more search terms not carried over']);
+    // A deck with no terms gathers nothing.
+    expect(filteredSpecFromTerms([], true).spec).toEqual({ search: '', limit: 0, order: 'due', reschedule: true });
+  });
+
+  it('parses legacy schema-11 search terms positionally', () => {
+    // Real packages store terms as positional arrays [search, limit, order]
+    // (FilteredSearchTermSchema11 derives Serialize_tuple in
+    // rslib/src/decks/schema11.rs); the object form never occurs in the
+    // wild but is tolerated. The legacy import test above uses the array
+    // form in its fixture, so a regression to object-only access fails
+    // there too (search '' / limit 0 instead of 'deck:Parent' / 25).
+    expect(parseLegacySearchTerm(['deck:Parent', 25, 6])).toEqual({ search: 'deck:Parent', limit: 25, order: 6 });
+    expect(parseLegacySearchTerm(['is:due', 10, 1])).toEqual({ search: 'is:due', limit: 10, order: 1 });
+    // Schema-11 accepts limit as a numeric string
+    // (deserialize_number_from_string); order is coerced the same way.
+    expect(parseLegacySearchTerm(['is:due', '25', '6'])).toEqual({ search: 'is:due', limit: 25, order: 6 });
+    // Object form tolerated.
+    expect(parseLegacySearchTerm({ search: 'deck:Parent', limit: 25, order: 6 })).toEqual({
+      search: 'deck:Parent',
+      limit: 25,
+      order: 6,
+    });
+    // Missing fields fall back to an empty search, a 0 limit, and due order.
+    expect(parseLegacySearchTerm(['is:due'])).toEqual({ search: 'is:due', limit: 0, order: 6 });
+    expect(parseLegacySearchTerm([])).toEqual({ search: '', limit: 0, order: 6 });
+    expect(parseLegacySearchTerm(undefined)).toEqual({ search: '', limit: 0, order: 6 });
   });
 });
 
@@ -393,8 +510,17 @@ function deckConfigBlob(id: number, name: string, cfgFields: number[]): Uint8Arr
 
 /** Deck.KindContainer: normal (field 1) with Normal.config_id (field 1). */
 const deckKind = (configId: number) => new Uint8Array(pfieldBytes(1, pfieldVarint(1, configId)));
-/** Deck.KindContainer: filtered (field 2), empty Filtered message. */
-const filteredKind = () => new Uint8Array(pfieldBytes(2, []));
+/** FilteredDeck.SearchTerm: search = 1, limit = 2, order = 3. */
+const filteredTerm = (search: string, limit: number, order: number) => [
+  ...pfieldString(1, search),
+  ...pfieldVarint(2, limit),
+  ...pfieldVarint(3, order),
+];
+/** Deck.KindContainer: filtered (field 2) with the given Filtered fields. */
+const filteredKind = (filteredFields: number[] = []) => new Uint8Array(pfieldBytes(2, filteredFields));
+const FILTERED_MODERN = 3333333333341;
+const FILTERED_ODD = 3333333333342;
+const MODERN_FILTERED_EMPTY = 3333333333343;
 
 async function buildModernApkg(opts: { deckConfigTable?: boolean } = {}): Promise<Uint8Array> {
   const SQL = await getSql();
@@ -448,7 +574,25 @@ CREATE TABLE graves (usn integer, oid integer, type integer);`);
   ]);
   db.run('INSERT INTO decks VALUES (?, ?, 0, 0, ?, ?)', [MODERN_FIVE_DECK, 'Modern Five', empty, deckKind(MODERN_CFG5_ID)]);
   db.run('INSERT INTO decks VALUES (?, ?, 0, 0, ?, ?)', [ORPHAN_DECK, 'Orphan', empty, deckKind(9999999999999)]);
-  db.run('INSERT INTO decks VALUES (?, ?, 0, 0, ?, ?)', [3333333333341, 'Filtered Modern', empty, filteredKind()]);
+  db.run('INSERT INTO decks VALUES (?, ?, 0, 0, ?, ?)', [
+    FILTERED_MODERN,
+    'Filtered Modern',
+    empty,
+    filteredKind([...pfieldVarint(1, 1), ...pfieldBytes(2, filteredTerm('deck:Modern Parent', 50, 6))]),
+  ]);
+  db.run('INSERT INTO decks VALUES (?, ?, 0, 0, ?, ?)', [
+    FILTERED_ODD,
+    'Filtered Odd',
+    empty,
+    // Relative overdueness (order 10) has no home in FilteredSpec, and a
+    // second search term does not fit either: both are approximated.
+    filteredKind([
+      ...pfieldVarint(1, 1),
+      ...pfieldBytes(2, filteredTerm('is:due', 10, 10)),
+      ...pfieldBytes(2, filteredTerm('tag:x', 5, 1)),
+    ]),
+  ]);
+  db.run('INSERT INTO decks VALUES (?, ?, 0, 0, ?, ?)', [MODERN_FILTERED_EMPTY, 'Filtered Empty', empty, filteredKind()]);
 
   db.run('INSERT INTO notes VALUES (?, ?, ?, 1700000000, 0, ?, ?, 0, 0, 0, "")', [
     1700000000001, 'g-mod-new', BASIC_ID, '', 'Q modern\x1fA modern',
@@ -456,12 +600,28 @@ CREATE TABLE graves (usn integer, oid integer, type integer);`);
   db.run('INSERT INTO notes VALUES (?, ?, ?, 1700000000, 0, ?, ?, 0, 0, 0, "")', [
     1700000000002, 'g-mod-rev', BASIC_ID, '', 'Q rev\x1fA rev',
   ]);
-  db.run('INSERT INTO cards VALUES (?, ?, ?, ?, 1700000000, 0, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)', [
-    1800000000001, 1700000000001, MODERN_CHILD, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, '',
+  db.run('INSERT INTO notes VALUES (?, ?, ?, 1700000000, 0, ?, ?, 0, 0, 0, "")', [
+    1700000000003, 'g-mod-filt', BASIC_ID, '', 'Q filt\x1fA filt',
   ]);
-  db.run('INSERT INTO cards VALUES (?, ?, ?, ?, 1700000000, 0, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)', [
-    1800000000002, 1700000000002, MODERN_PARENT, 0, 2, 2, 100, 21, 2350, 5, 1, 0, 0, '',
-  ]);
+  const mcard = (
+    id: number,
+    nid: number,
+    did: number,
+    ord: number,
+    type: number,
+    queue: number,
+    due: number,
+    ivl: number,
+    factor: number,
+    extra: { reps?: number; lapses?: number; odue?: number; odid?: number } = {},
+  ) =>
+    db.run('INSERT INTO cards VALUES (?, ?, ?, ?, 1700000000, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', [
+      id, nid, did, ord, type, queue, due, ivl, factor, extra.reps ?? 0, extra.lapses ?? 0, 0, extra.odue ?? 0, extra.odid ?? 0, 0, '',
+    ]);
+  mcard(1800000000001, 1700000000001, MODERN_CHILD, 0, 0, 0, 3, 0, 0);
+  mcard(1800000000002, 1700000000002, MODERN_PARENT, 0, 2, 2, 100, 21, 2350, { reps: 5, lapses: 1 });
+  // A review card sitting in the filtered deck (home deck Modern Parent, original due 90).
+  mcard(1800000000003, 1700000000003, FILTERED_MODERN, 0, 2, 2, 5, 21, 2350, { odue: 90, odid: MODERN_PARENT });
   db.run('INSERT INTO revlog VALUES (?, ?, 0, ?, ?, ?, ?, ?, ?)', [1750000001000, 1800000000002, 3, 21, 10, 2350, 4000, 1]);
 
   const dbBytes = db.export();
@@ -476,7 +636,7 @@ describe('importApkg (modern schema)', () => {
     const col = await freshCol();
     const res = await importApkg(col, await buildModernApkg());
 
-    expect(res).toMatchObject({ format: 'anki21', notesAdded: 2, cards: 2, revlog: 1 });
+    expect(res).toMatchObject({ format: 'anki21', notesAdded: 3, cards: 3, revlog: 1 });
 
     const child = col.deckByName('Modern Parent::Modern Child');
     expect(child).toBeDefined();
@@ -535,7 +695,17 @@ describe('importApkg (modern schema)', () => {
     const orphan = col.deckByName('Orphan')!;
     expect(orphan.configId).toBe(DEFAULT_CONFIG_ID);
     expect(res.skipped.some((s) => s.kind === 'deck' && s.label === 'Orphan')).toBe(true);
-    expect(col.deckByName('Filtered Modern')).toBeUndefined();
+
+    // Filtered decks import with their spec, and their cards stay in the
+    // filtered deck with the home deck and original due stored.
+    const fmodern = col.deckByName('Filtered Modern')!;
+    expect(fmodern.dyn).toEqual({ search: 'deck:Modern Parent', limit: 50, order: 'due', reschedule: true });
+    const fcard = col.cards.get(1800000000003)!;
+    expect(fcard.deckId).toBe(fmodern.id);
+    expect(fcard.odid).toBe(col.deckByName('Modern Parent')!.id);
+    expect(fcard.odue).toBe(CRT_DAY + 90);
+    expect(fcard.due).toBe(CRT_DAY + 90);
+    expect(col.counts(fmodern.id).review).toBe(1);
 
     // Cards land in their decks; the review card keeps its due date.
     expect(col.cards.get(1800000000001)!.deckId).toBe(child!.id);
@@ -544,11 +714,26 @@ describe('importApkg (modern schema)', () => {
     expect(review.due).toBe(CRT_DAY + 100);
   });
 
+  it('falls back and reports filtered-deck specs it cannot represent', async () => {
+    const col = await freshCol();
+    const res = await importApkg(col, await buildModernApkg());
+
+    // Relative overdueness has no home in FilteredSpec, so the closest
+    // order is used and the extra search term is reported, not dropped.
+    const odd = col.deckByName('Filtered Odd')!;
+    expect(odd.dyn).toEqual({ search: 'is:due', limit: 10, order: 'due', reschedule: true });
+    const entry = res.skipped.find((s) => s.kind === 'deck' && s.label === 'Filtered Odd');
+    expect(entry?.reason).toContain('Relative overdueness');
+    expect(entry?.reason).toContain('1 more search term');
+    // An empty Filtered message imports as a preview deck that gathers nothing.
+    expect(col.deckByName('Filtered Empty')!.dyn).toEqual({ search: '', limit: 0, order: 'due', reschedule: false });
+  });
+
   it('falls back to defaults when the deck_config table is absent', async () => {
     const col = await freshCol();
     const res = await importApkg(col, await buildModernApkg({ deckConfigTable: false }));
 
-    expect(res).toMatchObject({ format: 'anki21', notesAdded: 2, cards: 2 });
+    expect(res).toMatchObject({ format: 'anki21', notesAdded: 3, cards: 3 });
     expect(res.partial).toBe(true);
     expect(res.skipped.some((s) => s.kind === 'deck' && s.label === 'Deck options')).toBe(true);
     const child = col.deckByName('Modern Parent::Modern Child')!;
