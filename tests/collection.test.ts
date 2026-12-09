@@ -170,6 +170,8 @@ describe('gathering across subdecks', () => {
     const decks = ['SD::A', 'SD::B', 'SD::C'].map((n) => col.getOrCreateDeck(n));
     for (const d of decks) for (let i = 0; i < 10; i++) col.addNote(NT_BASIC, [`${d.name} q${i}`, 'a'], [], d.id);
     const top = col.deckByName('SD')!;
+    // These tests study 20 new cards across subdecks; the default is 10/day.
+    col.saveConfig({ ...col.configFor(top.id), newPerDay: 20 });
     return { col, decks, top, advance: (ms: number) => (now += ms) };
   }
 
