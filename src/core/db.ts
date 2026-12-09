@@ -68,6 +68,13 @@ export class MemoryPersistence implements Persistence {
     for (const s of STORES) out[s] = [...(this.data.get(s)?.values() ?? [])];
     return out;
   }
+  async getMedia(name: string): Promise<Blob | undefined> {
+    const rec = this.data.get('media')?.get(name) as { name: string; data: Blob } | undefined;
+    return rec?.data;
+  }
+  async mediaNames(): Promise<string[]> {
+    return [...(this.data.get('media')?.keys() ?? [])] as string[];
+  }
   async write(puts: Map<StoreName, Map<IDBValidKey, unknown>>, dels: Map<StoreName, Set<IDBValidKey>>) {
     for (const [s, m] of puts) {
       if (!this.data.has(s)) this.data.set(s, new Map());

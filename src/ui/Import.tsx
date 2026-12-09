@@ -226,7 +226,42 @@ export function ImportScreen() {
             </div>
           </button>
         </div>
+        <ApkgExport />
       </div>
+    </div>
+  );
+}
+
+function ApkgExport() {
+  const decks = col.sortedDecks().filter((d) => !d.dyn);
+  const current = col.settings.currentDeckId;
+  const [deckId, setDeckId] = useState(
+    current && col.decks.has(current) && !col.decks.get(current)!.dyn ? current : (decks[0]?.id ?? DEFAULT_DECK_ID),
+  );
+  if (decks.length === 0) return null;
+  return (
+    <div class="group">
+      <SelectRow label="Deck" value={deckId} options={decks.map((d) => ({ label: d.name, value: d.id }))} onChange={setDeckId} />
+      <button
+        class="row"
+        onClick={async () => {
+          try {
+            const { exportApkg } = await import('../exporters/apkg');
+            const r = await exportApkg(col, deckId);
+            // Copy into a fresh Uint8Array so its buffer is a plain
+            // ArrayBuffer, which BlobPart requires.
+            downloadFile(r.filename, new Uint8Array(r.bytes), 'application/zip');
+            toast(`Exported ${r.cards} cards, ${r.notes} notes, ${r.media} media files from ${r.deckName}`);
+          } catch (e) {
+            toast(isQuotaError(e) ? flushErrorMessage(e) : 'Export failed. Please try again.');
+          }
+        }}
+      >
+        <div class="grow">
+          Export deck as .apkg
+          <div class="sub">Anki package incl. scheduling, review history and media. Import it into Anki.</div>
+        </div>
+      </button>
     </div>
   );
 }
