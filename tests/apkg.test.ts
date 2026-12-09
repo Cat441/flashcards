@@ -1,4 +1,4 @@
-import { zipSync } from 'fflate';
+import { unzipSync, zipSync } from 'fflate';
 import { describe, expect, it } from 'vitest';
 import { Collection, DEFAULT_CONFIG_ID } from '../src/core/collection';
 import { MemoryPersistence } from '../src/core/db';
@@ -16,6 +16,7 @@ import {
   protoString,
   protoVarint,
   readProto,
+  readProtoStrict,
 } from '../src/importers/apkg';
 import { getSql } from '../src/importers/sqljs';
 
@@ -233,6 +234,114 @@ CREATE TABLE graves (usn integer, oid integer, type integer);`);
   ]);
   db.run('INSERT INTO cards VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', [
     1800000000101, 1700000000101, COLLISION_DECK, 0, 1700000000, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, '',
+  ]);
+  const dbBytes = db.export();
+  db.close();
+  return zipSync({ 'collection.anki2': dbBytes });
+}
+
+const BROKEN_MEDIA_DECK = 3333333333398;
+
+/**
+ * Minimal legacy package for #29: one note whose fields reference media
+ * the package does not supply (ghost.png is listed in the manifest but
+ * its file is missing; missing.mp3 is not listed at all) and which
+ * carries a third field its two-field note type has no room for.
+ */
+async function buildBrokenMediaApkg(): Promise<Uint8Array> {
+  const SQL = await getSql();
+  const db = new SQL.Database();
+  db.run(`CREATE TABLE col (id integer primary key, crt integer, mod integer, scm integer, ver integer, dty integer, usn integer, ls integer, conf text, models text, decks text, dconf text, tags text);
+CREATE TABLE notes (id integer primary key, guid text, mid integer, mod integer, usn integer, tags text, flds text, sfld integer, csum integer, flags integer, data text);
+CREATE TABLE cards (id integer primary key, nid integer, did integer, ord integer, mod integer, usn integer, type integer, queue integer, due integer, ivl integer, factor integer, reps integer, lapses integer, left integer, odue integer, odid integer, flags integer, data text);
+CREATE TABLE revlog (id integer primary key, cid integer, usn integer, ease integer, ivl integer, lastIvl integer, factor integer, time integer, type integer);
+CREATE TABLE graves (usn integer, oid integer, type integer);`);
+
+  const models = {
+    [BASIC_ID]: {
+      id: BASIC_ID,
+      name: 'Basic Test',
+      type: 0,
+      flds: [
+        { name: 'Front', ord: 0 },
+        { name: 'Back', ord: 1 },
+      ],
+      tmpls: [{ name: 'Card 1', ord: 0, qfmt: '{{Front}}', afmt: '{{FrontSide}}<hr id=answer>{{Back}}' }],
+      css: '.card { color: red; }',
+      sortf: 0,
+    },
+  };
+  const decks = {
+    '1': { id: 1, name: 'Default', conf: 1, dyn: 0 },
+    [BROKEN_MEDIA_DECK]: { id: BROKEN_MEDIA_DECK, name: 'Broken Media', conf: 1, dyn: 0 },
+  };
+  const dconf = { '1': { id: 1, name: 'Default' } };
+  db.run('INSERT INTO col VALUES (1, ?, 0, 0, 11, 0, 0, 0, "{}", ?, ?, ?, "{}")', [
+    CRT,
+    JSON.stringify(models),
+    JSON.stringify(decks),
+    JSON.stringify(dconf),
+  ]);
+  db.run('INSERT INTO notes VALUES (?, ?, ?, 1700000000, 0, ?, ?, 0, 0, 0, "")', [
+    1700000000201, 'g-broken-media', BASIC_ID, '', 'Q [sound:missing.mp3]\x1fA <img src="ghost.png">\x1fEXTRA',
+  ]);
+  db.run('INSERT INTO cards VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', [
+    1800000000201, 1700000000201, BROKEN_MEDIA_DECK, 0, 1700000000, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, '',
+  ]);
+  const dbBytes = db.export();
+  db.close();
+  // The manifest lists ghost.png, but no file entry for it is included.
+  return zipSync({
+    'collection.anki2': dbBytes,
+    media: new TextEncoder().encode(JSON.stringify({ '0': 'ghost.png' })),
+  });
+}
+
+const CFG_DECK = 3333333333397;
+
+/** Minimal legacy package with a non-default deck config; perDay varies per call. */
+async function buildConfigApkg(perDay: number): Promise<Uint8Array> {
+  const SQL = await getSql();
+  const db = new SQL.Database();
+  db.run(`CREATE TABLE col (id integer primary key, crt integer, mod integer, scm integer, ver integer, dty integer, usn integer, ls integer, conf text, models text, decks text, dconf text, tags text);
+CREATE TABLE notes (id integer primary key, guid text, mid integer, mod integer, usn integer, tags text, flds text, sfld integer, csum integer, flags integer, data text);
+CREATE TABLE cards (id integer primary key, nid integer, did integer, ord integer, mod integer, usn integer, type integer, queue integer, due integer, ivl integer, factor integer, reps integer, lapses integer, left integer, odue integer, odid integer, flags integer, data text);
+CREATE TABLE revlog (id integer primary key, cid integer, usn integer, ease integer, ivl integer, lastIvl integer, factor integer, time integer, type integer);
+CREATE TABLE graves (usn integer, oid integer, type integer);`);
+
+  const models = {
+    [BASIC_ID]: {
+      id: BASIC_ID,
+      name: 'Basic Test',
+      type: 0,
+      flds: [
+        { name: 'Front', ord: 0 },
+        { name: 'Back', ord: 1 },
+      ],
+      tmpls: [{ name: 'Card 1', ord: 0, qfmt: '{{Front}}', afmt: '{{FrontSide}}<hr id=answer>{{Back}}' }],
+      css: '.card { color: red; }',
+      sortf: 0,
+    },
+  };
+  const decks = {
+    '1': { id: 1, name: 'Default', conf: 1, dyn: 0 },
+    [CFG_DECK]: { id: CFG_DECK, name: 'CfgDeck', conf: 7, dyn: 0 },
+  };
+  const dconf = {
+    '1': { id: 1, name: 'Default' },
+    '7': { id: 7, name: 'Custom', new: { perDay } },
+  };
+  db.run('INSERT INTO col VALUES (1, ?, 0, 0, 11, 0, 0, 0, "{}", ?, ?, ?, "{}")', [
+    CRT,
+    JSON.stringify(models),
+    JSON.stringify(decks),
+    JSON.stringify(dconf),
+  ]);
+  db.run('INSERT INTO notes VALUES (?, ?, ?, 1700000000, 0, ?, ?, 0, 0, 0, "")', [
+    1700000000202, 'g-cfg', BASIC_ID, '', 'Q cfg\x1fA cfg',
+  ]);
+  db.run('INSERT INTO cards VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', [
+    1800000000202, 1700000000202, CFG_DECK, 0, 1700000000, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, '',
   ]);
   const dbBytes = db.export();
   db.close();
@@ -910,5 +1019,99 @@ describe('importApkg (modern schema)', () => {
     expect(protoFloatList(f, 2)).toEqual([1, 10, 20]);
     expect(protoFloat(f, 9)).toBeUndefined();
     expect(protoFloatList(f, 9)).toEqual([]);
+  });
+});
+
+// ---------- visible import warnings (#29) ----------
+
+describe('importApkg corrupt packages (#29)', () => {
+  it('fails loudly on truncated protobuf instead of stopping quietly', () => {
+    expect(() => readProtoStrict(new Uint8Array([0x0a, 10, 1, 2]), 'test data')).toThrow(/truncated/i);
+    expect(() => parseMediaManifest(new Uint8Array([0x0a, 10, 1, 2]))).toThrow(/truncated/i);
+  });
+
+  it('rejects a packed float field with a partial trailing value', () => {
+    const msg = new Uint8Array(pfieldBytes(1, [1, 2, 3, 4, 5, 6]));
+    expect(() => protoFloatList(readProto(msg), 1)).toThrow(/partial/i);
+  });
+
+  it('fails clearly on a truncated collection database instead of importing a wrong collection', async () => {
+    const col = await freshCol();
+    const files = unzipSync(await buildApkg());
+    const dbBytes = files['collection.anki2'];
+    const truncated = dbBytes.slice(0, Math.floor(dbBytes.length / 2));
+    await expect(importApkg(col, zipSync({ 'collection.anki2': truncated }))).rejects.toThrow(/truncated/i);
+    expect(col.notes.size).toBe(0);
+    expect(col.cards.size).toBe(0);
+  });
+
+  it('fails clearly on a collection database with a corrupt header', async () => {
+    const col = await freshCol();
+    const files = unzipSync(await buildApkg());
+    const corrupt = files['collection.anki2'].slice();
+    corrupt[0] = 0;
+    await expect(importApkg(col, zipSync({ 'collection.anki2': corrupt }))).rejects.toThrow(/not a valid sqlite/i);
+    expect(col.notes.size).toBe(0);
+  });
+
+  it('fails clearly on a malformed media manifest instead of importing without media', async () => {
+    const col = await freshCol();
+    const files = unzipSync(await buildApkg());
+    const bad = zipSync({
+      'collection.anki2': files['collection.anki2'],
+      media: new TextEncoder().encode('{not json'),
+    });
+    await expect(importApkg(col, bad)).rejects.toThrow(/media list/i);
+    expect(col.notes.size).toBe(0);
+    expect(col.cards.size).toBe(0);
+  });
+
+  it('warns when re-imported notes keep their existing note type', async () => {
+    const col = await freshCol();
+    seedBasicNotetype(col);
+    await importApkg(col, await buildNotetypeApkg());
+    const res = await importApkg(col, await buildNotetypeApkg({ qfmt: '{{Front}}<br>{{Back}}' }));
+    expect(res.notesUpdated).toBe(1);
+    // The note keeps the old definition; only new notes use the new one.
+    expect(col.notes.get(1700000000101)!.notetypeId).toBe(BASIC_ID);
+    const notice = res.notices.find((n) => n.label === 'Basic Test' && /kept.*existing note type/.test(n.reason));
+    expect(notice).toBeDefined();
+    expect(notice!.reason).toMatch(/1 re-imported note/);
+  });
+
+  it('warns for media references the package does not supply', async () => {
+    const col = await freshCol();
+    const res = await importApkg(col, await buildBrokenMediaApkg());
+    expect(res).toMatchObject({ notesAdded: 1, cards: 1, media: 0 });
+    // ghost.png is listed in the manifest but its file is missing from
+    // the package, so it is skipped and the reference is flagged.
+    expect(res.skipped.some((s) => s.kind === 'media' && s.label === 'ghost.png')).toBe(true);
+    const ghost = res.notices.find((n) => n.reason.includes('ghost.png'));
+    expect(ghost?.label).toBe('note 1700000000201 (Back)');
+    expect(ghost?.reason).toMatch(/was listed in this package but was not imported/);
+    // missing.mp3 is not in the package at all.
+    const missing = res.notices.find((n) => n.reason.includes('missing.mp3'));
+    expect(missing?.label).toBe('note 1700000000201 (Front)');
+    expect(missing?.reason).toMatch(/not in this package/);
+  });
+
+  it('warns when a note carries more fields than its note type has', async () => {
+    const col = await freshCol();
+    const res = await importApkg(col, await buildBrokenMediaApkg());
+    const notice = res.notices.find((n) => n.label === 'note 1700000000201' && /fields/.test(n.reason));
+    expect(notice?.reason).toMatch(/3 fields.*has 2/);
+    expect(col.notes.get(1700000000201)!.fields).toEqual(['Q [sound:missing.mp3]', 'A <img src="ghost.png">']);
+  });
+
+  it('warns when re-imported deck options differ from the stored ones', async () => {
+    const col = await freshCol();
+    await importApkg(col, await buildConfigApkg(5));
+    // The deck keeps the options it has: point it at the default options
+    // locally, then re-import a package that assigns it the Custom ones.
+    const deck = col.deckByName('CfgDeck')!;
+    col.bulk('test', (api) => api.putDeck({ ...deck, configId: DEFAULT_CONFIG_ID }));
+    const res = await importApkg(col, await buildConfigApkg(9));
+    expect(res.notices.some((n) => n.label === 'Custom' && /differ from the stored options/.test(n.reason))).toBe(true);
+    expect(res.notices.some((n) => n.label === 'CfgDeck' && /kept its current deck options/.test(n.reason))).toBe(true);
   });
 });

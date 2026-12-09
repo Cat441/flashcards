@@ -28,6 +28,19 @@ export async function openDatabase(bytes: Uint8Array): Promise<Database> {
   if (bytes.length < 16 || head !== SQLITE_HEADER) {
     throw new Error('Not a valid SQLite database: the file header is missing or corrupt');
   }
+  // A truncated file keeps a valid 16-byte header, so check the size the
+  // header itself declares: bytes 16-17 are the page size (1 means 65536)
+  // and bytes 28-31 are the database size in pages. A file shorter than
+  // that was cut off mid-database and must fail here with a clear error,
+  // not import a partial collection.
+  if (bytes.length >= 100) {
+    const pageSizeRaw = (bytes[16] << 8) | bytes[17];
+    const pageSize = pageSizeRaw === 1 ? 65536 : pageSizeRaw;
+    const pageCount = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(28, false);
+    if (pageSize > 0 && pageCount > 0 && bytes.length < pageSize * pageCount) {
+      throw new Error('Not a valid SQLite database: the file is truncated (shorter than its header says it should be)');
+    }
+  }
   const SQL = await getSql();
   return new SQL.Database(bytes);
 }
