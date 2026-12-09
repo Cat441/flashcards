@@ -171,6 +171,18 @@ export function nextMemoryState(
 }
 
 /**
+ * Anki's shifted normalized difficulty, the value stored (x1000) in a revlog
+ * `factor` when an FSRS memory state exists: (D-1)/9 + 0.1, range 0.1-1.1,
+ * so the stored factor is 100-1100. See Anki rslib
+ * `FsrsMemoryState::difficulty_shifted`. Anki recovers D from an exported
+ * factor as D = (factor/1000 - 0.1) * 9 + 1, so writing ease x 1000 here
+ * (1300-2500) would be read back as SM-2 ease instead of difficulty.
+ */
+export function difficultyShifted(difficulty: number): number {
+  return (difficulty - 1) / 9 + 0.1;
+}
+
+/**
  * Approximate memory state for a card scheduled by SM-2 (no FSRS history), as Anki does when
  * FSRS is first enabled: stability from the interval, difficulty from the ease factor.
  */
