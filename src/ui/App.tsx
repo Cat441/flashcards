@@ -1,4 +1,4 @@
-import { useEffect } from 'preact/hooks';
+import { useEffect, useState } from 'preact/hooks';
 import { useRoute, useToast, applyTheme, col } from './state';
 import { Icon } from './components';
 import { DeckList } from './DeckList';
@@ -12,6 +12,7 @@ import { CustomStudy, FilteredDeckEditor } from './Filtered';
 import { NotetypeEditor, NotetypesScreen, TagsScreen } from './Manage';
 import { CardInfo } from './CardInfo';
 import { Stats } from './Stats';
+import { Tutorial } from './Tutorial';
 
 const TABS = [
   { path: '', icon: 'decks', label: 'Decks' },
@@ -25,6 +26,11 @@ export function App() {
   const route = useRoute();
   const [toastState, closeToast] = useToast();
   const [head, a, b] = route.path;
+  const [showTutorial, setShowTutorial] = useState(!col.settings.tutorialSeen);
+  const dismissTutorial = () => {
+    col.saveSettings({ tutorialSeen: true });
+    setShowTutorial(false);
+  };
 
   useEffect(() => {
     const mq = matchMedia('(prefers-color-scheme: dark)');
@@ -62,7 +68,7 @@ export function App() {
       screen = <Stats />;
       break;
     case 'settings':
-      screen = <SettingsScreen />;
+      screen = <SettingsScreen onShowTutorial={() => setShowTutorial(true)} />;
       break;
     case 'import':
       screen = <ImportScreen />;
@@ -100,6 +106,7 @@ export function App() {
   return (
     <>
       {screen}
+      {showTutorial && <Tutorial onDone={dismissTutorial} />}
       {!hideTabs && (
         <nav class="tabbar" aria-label="Main">
           <div class="tabbar-inner">
