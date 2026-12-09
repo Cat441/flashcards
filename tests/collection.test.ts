@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { Collection } from '../src/core/collection';
-import { MemoryPersistence } from '../src/core/db';
+import { MemoryPersistence, type StoreName } from '../src/core/db';
 import { DEFAULT_W } from '../src/core/fsrs';
 import { NT_BASIC, NT_REVERSED } from '../src/core/notetypes';
-import { CardState } from '../src/core/types';
+import { CardState, type Revlog } from '../src/core/types';
 
 const T0 = new Date(2026, 9, 29, 12, 0, 0).getTime();
 
@@ -470,5 +470,101 @@ describe('UUID review/event identity', () => {
     // A second load writes nothing further (migration is idempotent).
     await col2.flush();
     expect(col2.cards.get(T0)!.uid).toBe(card.uid);
+  });
+});
+
+describe('flush on answer (durability)', () => {
+  const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+  /** MemoryPersistence that counts persistence writes. */
+  class CountingPersistence extends MemoryPersistence {
+    writes = 0;
+    override async write(
+      puts: Map<StoreName, Map<IDBValidKey, unknown>>,
+      dels: Map<StoreName, Set<IDBValidKey>>,
+    ): Promise<void> {
+      this.writes++;
+      return super.write(puts, dels);
+    }
+  }
+
+  async function makeCounted() {
+    const p = new CountingPersistence();
+    const col = new Collection(p);
+    col.clock = () => T0;
+    await col.load();
+    const deck = col.getOrCreateDeck('Lang::Words');
+    col.addNote(NT_BASIC, ['q0', 'a0'], [], deck.id);
+    // Persist the setup so a reload below reads it; only the review itself
+    // must survive on the strength of answer().
+    await col.flush();
+    return { col, p, deck, writesAfterSetup: p.writes };
+  }
+
+  /** Answers the one new card with Easy (graduates it) and awaits the flush. */
+  async function answerFirst(col: Collection, deckId: number) {
+    const s = col.startSession(deckId);
+    const n = col.nextCard(s);
+    if (n.kind !== 'card') throw new Error('expected card');
+    await col.answer(n.card.id, 4, 1000, s);
+    return { cardId: n.card.id };
+  }
+
+  it('persists the review before answer() resolves, with no debounce window pending', async () => {
+    const { col, p, deck, writesAfterSetup } = await makeCounted();
+    const { cardId } = await answerFirst(col, deck.id);
+    const stored = p.data.get('revlog')!;
+    expect(stored.size).toBe(1);
+    const row = [...stored.values()][0] as Revlog;
+    expect(row.cardId).toBe(cardId);
+    expect(row.deviceSequence).toBe(1);
+    expect(row.eventId).toMatch(UUID_RE);
+    const storedCard = p.data.get('cards')!.get(cardId) as { state: CardState; ivl: number };
+    expect(storedCard.state).toBe(CardState.Review);
+    expect(storedCard.ivl).toBe(col.cards.get(cardId)!.ivl);
+    // The deck counters and deviceSequence landed in the same single write.
+    expect(p.writes).toBe(writesAfterSetup + 1);
+    const metaRow = p.data.get('meta')!.get('deviceSequence') as { value: unknown };
+    expect(metaRow.value).toBe(1);
+    // Nothing left pending: no further write fires once the debounce window passes.
+    const writes = p.writes;
+    await new Promise((r) => setTimeout(r, 200));
+    expect(p.writes).toBe(writes);
+  });
+
+  it('survives a simulated kill: a fresh collection loading the same store sees the review', async () => {
+    const { col, p, deck } = await makeCounted();
+    const { cardId } = await answerFirst(col, deck.id);
+    const answered = col.cards.get(cardId)!;
+    // No further flush: the "kill" happens right after answer() resolved.
+    const col2 = new Collection(p);
+    col2.clock = () => T0;
+    await col2.load();
+    expect(col2.revlog.size).toBe(1);
+    const row = [...col2.revlog.values()][0];
+    expect(row.cardId).toBe(cardId);
+    expect(row.eventId).toBe([...col.revlog.values()][0].eventId);
+    expect(col2.cards.get(cardId)).toEqual(answered);
+    expect(col2.deviceSequence).toBe(1);
+    expect(col2.counts(deck.id).new).toBe(0);
+  });
+
+  it('undo still works after the awaited flush, and the undo persists', async () => {
+    const { col, p, deck } = await makeCounted();
+    const { cardId } = await answerFirst(col, deck.id);
+    // The undo entry survived the flush.
+    expect(col.undoLabel).toBe('Answer');
+    expect(col.cards.get(cardId)!.state).toBe(CardState.Review);
+    const entry = col.undo();
+    expect(entry?.cardId).toBe(cardId);
+    expect(col.cards.get(cardId)!.state).toBe(CardState.New);
+    expect(col.revlog.size).toBe(0);
+    await col.flush();
+    const col2 = new Collection(p);
+    col2.clock = () => T0;
+    await col2.load();
+    expect(col2.revlog.size).toBe(0);
+    expect(col2.cards.get(cardId)!.state).toBe(CardState.New);
+    expect(col2.counts(deck.id).new).toBe(1);
   });
 });
