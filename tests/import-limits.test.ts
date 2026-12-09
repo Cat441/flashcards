@@ -24,7 +24,7 @@ const MB = 1024 * 1024;
  * the size, then one last raw block. fzstd is decompression-only, so tests
  * hand-roll frames instead of compressing (RFC 8878).
  */
-function zstdRaw(content: Uint8Array): Uint8Array {
+function zstdRaw(content: Uint8Array): Uint8Array<ArrayBuffer> {
   if (content.length > 255) throw new Error('zstdRaw only supports contents up to 255 bytes');
   const out = new Uint8Array(9 + content.length);
   out.set([0x28, 0xb5, 0x2f, 0xfd, 0x20, content.length], 0);
