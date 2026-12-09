@@ -161,4 +161,6 @@ app.
 
 ## License
 
-MIT
+This project is licensed under the GNU General Public License v3.0. See LICENSE for the full text.
+
+Portions originating from the upstream project remain under their original MIT license; see LICENSE-MIT.
