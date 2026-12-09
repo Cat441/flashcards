@@ -176,7 +176,7 @@ export function ImportScreen() {
             }}
           >
             <div class="grow">
-              Export notes as text
+              Export all notes
               <div class="sub">Tab-separated, re-importable into Anki ("Notes in Plain Text").</div>
             </div>
           </button>

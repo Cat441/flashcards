@@ -97,7 +97,6 @@ export function Browse() {
   const bulk = async () => {
     await actionSheet(`${ids.length} selected`, [
       { label: 'Select all', run: () => setSelected(new Set(cards.map((c) => c.id))) },
-      { label: 'Toggle suspend', run: () => col.setSuspended(ids, !ids.every((id) => col.cards.get(id)?.suspended)) },
       { label: 'Bury', run: () => col.bury(ids) },
       { label: 'Unbury', run: () => col.unbury(ids) },
       {
@@ -170,7 +169,7 @@ export function Browse() {
         },
       },
       {
-        label: 'Export notes (.txt)',
+        label: 'Export selected notes',
         run: () => downloadFile('notes.txt', exportNotesText(col, ids), 'text/plain'),
       },
       {

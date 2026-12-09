@@ -303,7 +303,6 @@ export function Study({ deckId }: { deckId: number }) {
       { label: 'Set due date…', run: () => void actions.setDue(), hidden: !card },
       { label: 'Reset card to new', run: actions.forget, hidden: !card },
       { label: 'Replay audio', run: actions.replay, hidden: !card },
-      { label: col.undoLabel ? `Undo ${col.undoLabel}` : 'Undo', run: undo, hidden: !col.undoLabel },
       { label: 'Deck options', run: () => navigate(`options/${card?.odid ?? deckId}`) },
       { label: 'Delete note', run: () => void actions.deleteNote(), destructive: true, hidden: !card },
     ]);
