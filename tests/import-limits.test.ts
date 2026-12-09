@@ -1,5 +1,4 @@
 import { unzipSync, zipSync } from 'fflate';
-import { compress } from 'fzstd';
 import { describe, expect, it } from 'vitest';
 import { Collection } from '../src/core/collection';
 import { MemoryPersistence } from '../src/core/db';
@@ -18,6 +17,24 @@ import { getSql, openDatabase } from '../src/importers/sqljs';
 const BASIC_ID = 1111111111111;
 const UNKNOWN_MID = 9999999999999;
 const MB = 1024 * 1024;
+
+/**
+ * Builds a minimal valid zstd frame holding `content` verbatim in a single
+ * raw block: magic, single-segment descriptor (0x20, 1-byte content size),
+ * the size, then one last raw block. fzstd is decompression-only, so tests
+ * hand-roll frames instead of compressing (RFC 8878).
+ */
+function zstdRaw(content: Uint8Array): Uint8Array {
+  if (content.length > 255) throw new Error('zstdRaw only supports contents up to 255 bytes');
+  const out = new Uint8Array(9 + content.length);
+  out.set([0x28, 0xb5, 0x2f, 0xfd, 0x20, content.length], 0);
+  const header = (content.length << 3) | 1; // last block, raw type, size
+  out[6] = header & 0xff;
+  out[7] = (header >> 8) & 0xff;
+  out[8] = (header >> 16) & 0xff;
+  out.set(content, 9);
+  return out;
+}
 
 async function freshCol() {
   const persistence = new MemoryPersistence();
@@ -229,7 +246,7 @@ describe('malformed input fails loudly', () => {
   it('rejects a truncated modern media manifest instead of importing without media', async () => {
     const { col } = await freshCol();
     // A valid zstd blob of a truncated protobuf manifest.
-    const manifest = compress(new Uint8Array([0x0a, 10, 1, 2]));
+    const manifest = zstdRaw(new Uint8Array([0x0a, 10, 1, 2]));
     const files = unzipSync(await buildCleanApkg());
     files['media'] = manifest;
     const apkg = zipSync(files);
@@ -313,8 +330,8 @@ describe('media limits and safety', () => {
     const cleanFiles = unzipSync(await buildCleanApkg());
     const files: Record<string, Uint8Array> = {
       'collection.anki2': cleanFiles['collection.anki2'],
-      media: compress(entry('big.mp3')),
-      '0': compress(new Uint8Array(1000)),
+      media: zstdRaw(entry('big.mp3')),
+      '0': zstdRaw(new Uint8Array(200)),
     };
     const res = await importApkg(col, zipSync(files), { limits: { maxMediaFileBytes: 100 } });
     expect(res.media).toBe(0);
