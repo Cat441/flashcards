@@ -1,6 +1,7 @@
 import { useEffect, useState, useReducer } from 'preact/hooks';
 import { Collection } from '../core/collection';
 import { IdbPersistence } from '../core/db';
+import { checkStorageStatus, type StorageStatus } from '../core/storage';
 
 export const persistence = new IdbPersistence();
 export const col = new Collection(persistence);
@@ -76,6 +77,46 @@ export function useToast() {
     return () => void toastListeners.delete(l);
   }, []);
   return [state, () => setState(null)] as const;
+}
+
+// ---------- storage durability ----------
+
+let storageStatus: StorageStatus | null = null;
+let storageWarningDismissed = false;
+const storageListeners = new Set<() => void>();
+
+function notifyStorage() {
+  for (const l of storageListeners) l();
+}
+
+/** Last known persistent-storage status (null until first checked). */
+export function getStorageStatus(): StorageStatus | null {
+  return storageStatus;
+}
+
+/** Re-renders when the storage status changes; also exposes the banner dismiss. */
+export function useStorageStatus() {
+  const [, force] = useReducer((x: number, _: void) => x + 1, 0);
+  useEffect(() => {
+    const l = () => force();
+    storageListeners.add(l);
+    return () => void storageListeners.delete(l);
+  }, []);
+  return { status: storageStatus, dismissed: storageWarningDismissed, dismiss: dismissStorageWarning };
+}
+
+export function dismissStorageWarning() {
+  storageWarningDismissed = true;
+  notifyStorage();
+}
+
+/** Asks the browser whether storage is persistent and how much is used. Never throws. */
+export async function refreshStorageStatus(): Promise<StorageStatus> {
+  const storage = typeof navigator !== 'undefined' ? navigator.storage : undefined;
+  const next = await checkStorageStatus(storage);
+  storageStatus = next;
+  notifyStorage();
+  return next;
 }
 
 // ---------- theme ----------

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'preact/hooks';
-import { useRoute, useToast, applyTheme, col } from './state';
+import { useRoute, useToast, applyTheme, col, useStorageStatus } from './state';
 import { Icon } from './components';
 import { DeckList } from './DeckList';
 import { Study } from './Study';
@@ -25,6 +25,7 @@ const TABS = [
 export function App() {
   const route = useRoute();
   const [toastState, closeToast] = useToast();
+  const { status: storageStatus, dismissed: storageDismissed, dismiss: dismissStorage } = useStorageStatus();
   const [head, a, b] = route.path;
   const [showTutorial, setShowTutorial] = useState(!col.settings.tutorialSeen);
   const dismissTutorial = () => {
@@ -105,6 +106,17 @@ export function App() {
   const hideTabs = head === 'study' || head === 'add' || head === 'edit';
   return (
     <>
+      {storageStatus && !storageStatus.persisted && !storageDismissed && (
+        <div class="storage-banner" role="alert">
+          <span>
+            Storage is not persistent in this browser, so your cards could be deleted if you don't open the app for a while. Add the
+            app to your home screen for reliable offline storage.
+          </span>
+          <button aria-label="Dismiss" onClick={dismissStorage}>
+            ✕
+          </button>
+        </div>
+      )}
       {screen}
       {showTutorial && <Tutorial onDone={dismissTutorial} />}
       {!hideTabs && (

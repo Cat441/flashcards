@@ -1,5 +1,6 @@
 import { useRef, useState } from 'preact/hooks';
 import { col, downloadFile, navigate, toast, useCol } from './state';
+import { flushErrorMessage, isQuotaError } from '../core/storage';
 import { NavBar, SelectRow, SwitchRow, confirm } from './components';
 import type { ImportResult } from '../importers/sqljs';
 import { DEFAULT_DECK_ID } from '../core/collection';
@@ -62,7 +63,7 @@ export function ImportScreen() {
       }
     } catch (e) {
       console.error(e);
-      toast(`Import failed: ${(e as Error).message}`);
+      toast(isQuotaError(e) ? flushErrorMessage(e) : `Import failed: ${(e as Error).message}`);
     } finally {
       setBusy(null);
       if (input.current) input.current.value = '';
@@ -229,7 +230,7 @@ function CsvOptions(props: { pending: Pending; onDone: (r: ImportResult | null) 
               await col.flush();
               props.onDone(r);
             } catch (e) {
-              toast((e as Error).message);
+              toast(isQuotaError(e) ? flushErrorMessage(e) : (e as Error).message);
             }
           }}
         >

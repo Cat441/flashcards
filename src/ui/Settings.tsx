@@ -1,7 +1,34 @@
-import { col, navigate, toast, useCol, applyTheme } from './state';
+import { useEffect } from 'preact/hooks';
+import { col, navigate, refreshStorageStatus, toast, useCol, useStorageStatus, applyTheme } from './state';
 import { NavBar, NumberRow, Row, SelectRow, SwitchRow, confirm } from './components';
 import type { GestureAction, Settings as S } from '../core/types';
+import { formatBytes } from '../core/storage';
 import { reloadServerContent, syncClient, useSyncStatus } from './sync';
+
+function StorageGroup() {
+  const { status } = useStorageStatus();
+  useEffect(() => void refreshStorageStatus(), []);
+  if (!status) return null;
+  const used = status.usage !== undefined ? formatBytes(status.usage) : null;
+  const quota = status.quota !== undefined ? formatBytes(status.quota) : null;
+  return (
+    <>
+      <div class="group-title">Storage</div>
+      <div class="group">
+        <Row
+          sub={
+            status.persisted
+              ? 'Persistent storage is on — the browser will not delete your data to free space.'
+              : 'Not persistent — add the app to your home screen so the browser keeps your data.'
+          }
+          value={used && quota ? `${used} of ${quota}` : used ?? undefined}
+        >
+          {used || quota ? 'Storage used' : 'Storage usage unavailable'}
+        </Row>
+      </div>
+    </>
+  );
+}
 
 function SyncGroup() {
   const st = useSyncStatus();
@@ -80,6 +107,7 @@ export function SettingsScreen(props: { onShowTutorial: () => void }) {
       <NavBar title="Settings" />
       <div class="content">
         <SyncGroup />
+        <StorageGroup />
         <div class="group-title">Appearance</div>
         <div class="group">
           <SelectRow

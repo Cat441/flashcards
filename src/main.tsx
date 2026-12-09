@@ -2,7 +2,8 @@ import { render } from 'preact';
 import { registerSW } from 'virtual:pwa-register';
 import './styles.css';
 import { App } from './ui/App';
-import { applyTheme, col } from './ui/state';
+import { applyTheme, col, navigate, refreshStorageStatus, toast } from './ui/state';
+import { flushErrorMessage } from './core/storage';
 import { startServerSync } from './ui/sync';
 
 async function start() {
@@ -15,12 +16,24 @@ async function start() {
   }
   applyTheme();
   render(<App />, root);
-  // Flush pending writes when the page is hidden (e.g. app switched on iOS).
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'hidden') void col.flush();
+  // A failed flush keeps its data queued for retry (see Collection.flush),
+  // but the user must hear about it: surface it here instead of letting it
+  // fail silently or as an unhandled rejection.
+  col.onFlushError((err) => {
+    toast(flushErrorMessage(err), { label: 'Settings', run: () => navigate('settings') });
   });
-  window.addEventListener('pagehide', () => void col.flush());
-  if (navigator.storage?.persist) void navigator.storage.persist();
+  // Flush pending writes when the page is hidden (e.g. app switched on iOS).
+  // Failures are reported via onFlushError above; swallow the rejection so
+  // these fire-and-forget paths never produce an unhandled rejection.
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') void col.flush().catch(() => {});
+  });
+  window.addEventListener('pagehide', () => void col.flush().catch(() => {}));
+  // Persistent storage keeps IndexedDB from being evicted (notably iOS
+  // Safari's 7-day cap for sites not added to the home screen). If it is
+  // not granted, the app shows a non-blocking warning banner instead of
+  // silently continuing as if storage were durable.
+  void refreshStorageStatus();
   void startServerSync();
 }
 
