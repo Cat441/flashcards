@@ -127,6 +127,34 @@ export function protoVarint(fields: ProtoField[], field: number): number {
   return f ? (f.value as number) : 0;
 }
 
+function float32At(bytes: Uint8Array, offset: number): number {
+  return new DataView(bytes.buffer, bytes.byteOffset + offset, 4).getFloat32(0, true);
+}
+
+/** Reads a fixed32 (wire 5) float field, or undefined when the field is absent. */
+export function protoFloat(fields: ProtoField[], field: number): number | undefined {
+  const f = fields.find((x) => x.field === field && x.wire === 5);
+  return f ? float32At(f.value as Uint8Array, 0) : undefined;
+}
+
+/**
+ * Reads a repeated float field, accepting both the packed (wire 2) form
+ * Anki writes and the unpacked (wire 5) form.
+ */
+export function protoFloatList(fields: ProtoField[], field: number): number[] {
+  const out: number[] = [];
+  for (const f of fields) {
+    if (f.field !== field) continue;
+    if (f.wire === 5) {
+      out.push(float32At(f.value as Uint8Array, 0));
+    } else if (f.wire === 2) {
+      const b = f.value as Uint8Array;
+      for (let i = 0; i + 4 <= b.length; i += 4) out.push(float32At(b, i));
+    }
+  }
+  return out;
+}
+
 /** Anki's new deck table separates hierarchy levels with 0x1f; ours uses `::`. */
 export function deckNameFromAnki(name: string): string {
   return name
@@ -167,8 +195,18 @@ interface AnkiDeck {
   id: number;
   name: string;
   filtered: boolean;
-  /** Legacy dconf id, if known. */
+  /** Deck-config id, if known (legacy `dconf` id or modern `Normal.config_id`). */
   conf?: number;
+}
+
+/**
+ * A modern deck config: the `deck_config` row id/name plus the decoded
+ * `DeckConfig.config` fields (proto/anki/deck_config.proto in ankitects/anki).
+ */
+interface ModernDeckConfig {
+  id: number;
+  name: string;
+  cfg: ProtoField[];
 }
 
 type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -231,7 +269,10 @@ function readLegacy(db: Database): { notetypes: AnkiNotetype[]; decks: AnkiDeck[
   return { notetypes, decks, dconf: parseJsonStrict(col.dconf, 'The deck options in this collection'), crt: Number(col.crt) };
 }
 
-function readModern(db: Database): { notetypes: AnkiNotetype[]; decks: AnkiDeck[]; crt: number } {
+function readModern(
+  db: Database,
+  hasDeckConfig: boolean,
+): { notetypes: AnkiNotetype[]; decks: AnkiDeck[]; configs: ModernDeckConfig[]; crt: number } {
   const col = rows<{ crt: number }>(db, 'SELECT crt FROM col LIMIT 1')[0];
   if (!col) throw new Error('Not an Anki collection: col table is empty');
   const fieldRows = rows<{ ntid: number; ord: number; name: string }>(db, 'SELECT ntid, ord, name FROM fields ORDER BY ntid, ord');
@@ -263,11 +304,35 @@ function readModern(db: Database): { notetypes: AnkiNotetype[]; decks: AnkiDeck[
     db,
     'SELECT id, name, kind FROM decks',
   ).map((d) => {
-    // DeckKind oneof: normal = 1, filtered = 2.
+    // DeckKind oneof: normal = 1, filtered = 2. A normal deck carries its
+    // deck-config id in Normal.config_id (field 1 of the nested message).
     const kind = d.kind ? readProtoStrict(d.kind, `The kind of deck "${d.name}"`) : [];
-    return { id: Number(d.id), name: deckNameFromAnki(d.name), filtered: kind.some((f) => f.field === 2) };
+    const normal = kind.find((f) => f.field === 1 && f.wire === 2);
+    const conf = normal
+      ? protoVarint(readProtoStrict(normal.value as Uint8Array, `The kind of deck "${d.name}"`), 1)
+      : undefined;
+    return {
+      id: Number(d.id),
+      name: deckNameFromAnki(d.name),
+      filtered: kind.some((f) => f.field === 2),
+      conf,
+    };
   });
-  return { notetypes, decks, crt: Number(col.crt) };
+  // Deck configs live in the `deck_config` table (schema 14+, so in both
+  // .anki21 and .anki21b); each row's `config` blob is a DeckConfig message
+  // whose field 5 holds the Config message (proto/anki/deck_config.proto).
+  const configs: ModernDeckConfig[] = hasDeckConfig
+    ? rows<{ id: number; name: string; config: Uint8Array }>(db, 'SELECT id, name, config FROM deck_config').map((r) => {
+        const outer = readProtoStrict(r.config ?? new Uint8Array(), `The deck options "${r.name}"`);
+        const inner = outer.find((f) => f.field === 5 && f.wire === 2);
+        return {
+          id: Number(r.id),
+          name: r.name,
+          cfg: inner ? readProtoStrict(inner.value as Uint8Array, `The deck options "${r.name}"`) : [],
+        };
+      })
+    : [];
+  return { notetypes, decks, configs, crt: Number(col.crt) };
 }
 
 // ---------- config mapping (legacy JSON) ----------
@@ -311,6 +376,78 @@ function mapConfig(c: Json, id: number, now: number): DeckConfig {
     desiredRetention: num(c.desiredRetention, D.desiredRetention),
     historicalRetention: num(c.historicalRetention, D.historicalRetention),
     fsrsParams: Array.isArray(params) && params.every((x) => typeof x === 'number') ? (params as number[]) : [],
+    mod: now,
+  };
+}
+
+/**
+ * Maps a modern protobuf DeckConfig to our DeckConfig. Field numbers are
+ * from proto/anki/deck_config.proto (ankitects/anki): learn_steps 1,
+ * relearn_steps 2, fsrs_params_4 3, fsrs_params_5 5, fsrs_params_6 6,
+ * new_per_day 9, reviews_per_day 10, initial_ease 11, easy_multiplier 12,
+ * hard_multiplier 13, lapse_multiplier 14, interval_multiplier 15,
+ * maximum_review_interval 16, minimum_lapse_interval 17,
+ * graduating_interval_good 18, graduating_interval_easy 19,
+ * new_card_insert_order 20, leech_action 21, leech_threshold 22,
+ * bury_new 27, bury_reviews 28, bury_interday_learning 29, new_mix 30,
+ * new_card_sort_order 32, review_order 33, new_card_gather_priority 34,
+ * desired_retention 37, historical_retention 40.
+ *
+ * Absent scalar fields read as their proto3 zero value (0 / false / []),
+ * which is what Anki itself sees when it reads the blob back — so a
+ * per-day limit of 0 or an empty step list is preserved as such. The only
+ * exceptions are fields where 0 is not a usable value (intervals, ease,
+ * multipliers, retention), which fall back to our defaults. Fields with no
+ * home in our DeckConfig (interday_learning_mix, new_per_day_minimum,
+ * autoplay/timer options, easy-days, ignore_revlogs_before_date) are not
+ * carried over, and neither is a deck-level desired-retention override
+ * (Deck.Normal field 10).
+ */
+function mapModernConfig(c: ModernDeckConfig, now: number): DeckConfig {
+  const D = DEFAULT_CONFIG;
+  const f = c.cfg;
+  // FSRS weights: prefer the FSRS-6 vector, then FSRS-5, then FSRS-4.5.
+  const fsrsParams = [6, 5, 3].map((n) => protoFloatList(f, n)).find((l) => l.length) ?? [];
+  /** 0 is not a usable value here, so fall back to the default. */
+  const pos = (v: number, fallback: number) => (v > 0 ? v : fallback);
+  const posFloat = (v: number | undefined, fallback: number) => (v !== undefined && v > 0 ? v : fallback);
+  const gather = protoVarint(f, 34);
+  const mix = protoVarint(f, 30);
+  return {
+    ...structuredClone(D),
+    id: c.id,
+    uid: newUuid(),
+    rev: 1,
+    v: SCHEMA_VERSION,
+    name: c.name || 'Imported',
+    newPerDay: protoVarint(f, 9),
+    revPerDay: protoVarint(f, 10),
+    learnSteps: protoFloatList(f, 1),
+    relearnSteps: protoFloatList(f, 2),
+    graduatingIvl: pos(protoVarint(f, 18), D.graduatingIvl),
+    easyIvl: pos(protoVarint(f, 19), D.easyIvl),
+    startingEase: posFloat(protoFloat(f, 11), D.startingEase),
+    easyBonus: posFloat(protoFloat(f, 12), D.easyBonus),
+    hardFactor: posFloat(protoFloat(f, 13), D.hardFactor),
+    ivlModifier: posFloat(protoFloat(f, 15), D.ivlModifier),
+    maxIvl: pos(protoVarint(f, 16), D.maxIvl),
+    lapseMult: protoFloat(f, 14) ?? D.lapseMult,
+    minIvl: pos(protoVarint(f, 17), D.minIvl),
+    leechThreshold: protoVarint(f, 22),
+    leechAction: protoVarint(f, 21) === 0 ? 'suspend' : 'tag',
+    buryNew: protoVarint(f, 27) !== 0,
+    buryReview: protoVarint(f, 28) !== 0,
+    buryInterday: protoVarint(f, 29) !== 0,
+    newOrder: protoVarint(f, 20) === 1 ? 'random' : 'due',
+    // Gather priorities 3 (random notes) and 4 (random cards) shuffle the
+    // pool; the rest (deck, position) take cards in order. Review order 8
+    // is random; the rest (day, deck, interval, ease, ...) are ordered.
+    newGather: gather === 3 || gather === 4 ? 'random' : 'deck',
+    reviewSort: protoVarint(f, 33) === 8 ? 'random' : 'due',
+    newMix: mix === 1 ? 'after' : mix === 2 ? 'before' : 'mix',
+    desiredRetention: posFloat(protoFloat(f, 37), D.desiredRetention),
+    historicalRetention: posFloat(protoFloat(f, 40), D.historicalRetention),
+    fsrsParams,
     mod: now,
   };
 }
@@ -563,7 +700,12 @@ export async function importApkg(
     }
 
     const modern = tables.has('notetypes');
-    const parsed = modern ? { ...readModern(db), dconf: {} as Json } : readLegacy(db);
+    const parsed = modern
+      ? { ...readModern(db, tables.has('deck_config')), dconf: {} as Json }
+      : { ...readLegacy(db), configs: [] as ModernDeckConfig[] };
+    if (modern && !tables.has('deck_config')) {
+      log.add('deck', 'Deck options', 'This package has no deck options table, so all decks use the default options');
+    }
     const rollover = col.settings.rolloverHour;
     const crtDay = dayOf(parsed.crt * 1000, rollover);
 
@@ -625,7 +767,7 @@ export async function importApkg(
     col.bulk('Import', (api) => {
       const now = col.clock();
 
-      // --- deck configs (legacy only) ---
+      // --- deck configs ---
       const configMap = new Map<number, number>(); // dconf id -> our config id
       for (const [key, c] of Object.entries(parsed.dconf)) {
         const aid = Number(key);
@@ -642,6 +784,22 @@ export async function importApkg(
         api.putConfig(cfg);
         configMap.set(aid, cfg.id);
       }
+      // Modern configs from the deck_config table, wired the same way:
+      // Anki's default config (id 1) maps to our default config.
+      for (const mc of parsed.configs) {
+        if (mc.id === 1) {
+          configMap.set(mc.id, DEFAULT_CONFIG_ID);
+          continue;
+        }
+        const existingSameId = col.configs.get(mc.id);
+        if (existingSameId) {
+          configMap.set(mc.id, existingSameId.id);
+          continue;
+        }
+        const cfg = mapModernConfig(mc, now);
+        api.putConfig(cfg);
+        configMap.set(mc.id, cfg.id);
+      }
       for (const d of ankiDecks) {
         const deck = deckById.get(d.id)!;
         const cid = d.conf !== undefined ? configMap.get(d.conf) : undefined;
@@ -649,6 +807,8 @@ export async function importApkg(
           const updated = { ...deck, configId: cid, mod: now };
           api.putDeck(updated);
           deckById.set(d.id, updated);
+        } else if (newDeckIds.has(deck.id) && d.conf !== undefined && cid === undefined) {
+          log.add('deck', d.name || `deck ${d.id}`, 'its deck options were not found in this package; using the default options');
         }
       }
 
