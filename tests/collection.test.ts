@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { Collection } from '../src/core/collection';
 import { MemoryPersistence, type StoreName } from '../src/core/db';
+import { isQuotaError } from '../src/core/storage';
 import { DEFAULT_W } from '../src/core/fsrs';
 import { NT_BASIC, NT_REVERSED } from '../src/core/notetypes';
 import { CardState, type Revlog } from '../src/core/types';
@@ -566,5 +567,91 @@ describe('flush on answer (durability)', () => {
     expect(col2.revlog.size).toBe(0);
     expect(col2.cards.get(cardId)!.state).toBe(CardState.New);
     expect(col2.counts(deck.id).new).toBe(1);
+  });
+});
+
+describe('flush recovery after a failed write', () => {
+  function quotaError() {
+    const e = new Error('The quota has been exceeded.');
+    e.name = 'QuotaExceededError';
+    return e;
+  }
+
+  /** MemoryPersistence that fails the next write, then works again. */
+  class FailOncePersistence extends MemoryPersistence {
+    failNext = false;
+    failWith: Error | null = null;
+    override async write(
+      puts: Map<StoreName, Map<IDBValidKey, unknown>>,
+      dels: Map<StoreName, Set<IDBValidKey>>,
+    ): Promise<void> {
+      if (this.failNext) {
+        this.failNext = false;
+        throw this.failWith ?? new Error('write failed');
+      }
+      return super.write(puts, dels);
+    }
+  }
+
+  async function makeFailing() {
+    const p = new FailOncePersistence();
+    const col = new Collection(p);
+    col.clock = () => T0;
+    await col.load();
+    const deck = col.getOrCreateDeck('Lang::Words');
+    col.addNote(NT_BASIC, ['q0', 'a0'], [], deck.id);
+    await col.flush();
+    return { col, p, deck };
+  }
+
+  it('a rejected write does not poison later flushes', async () => {
+    const { col, p, deck } = await makeFailing();
+    p.failNext = true;
+    p.failWith = quotaError();
+    col.addNote(NT_BASIC, ['q1', 'a1'], [], deck.id);
+    await expect(col.flush()).rejects.toThrow('quota');
+    // A second flush, after the failure, succeeds and writes its data.
+    col.addNote(NT_BASIC, ['q2', 'a2'], [], deck.id);
+    await col.flush();
+    expect(p.data.get('notes')!.size).toBe(3);
+  });
+
+  it('re-queues the failed batch and retries it on the next flush', async () => {
+    const { col, p, deck } = await makeFailing();
+    p.failNext = true;
+    p.failWith = quotaError();
+    col.addNote(NT_BASIC, ['q1', 'a1'], [], deck.id);
+    await expect(col.flush()).rejects.toThrow('quota');
+    // Nothing landed yet — but nothing was dropped either: a bare retry
+    // flush (no new changes) persists the failed batch.
+    expect(p.data.get('notes')!.size).toBe(1);
+    await col.flush();
+    expect(p.data.get('notes')!.size).toBe(2);
+  });
+
+  it('surfaces a quota error instead of an unhandled rejection', async () => {
+    const { col, p, deck } = await makeFailing();
+    const seen: Error[] = [];
+    col.onFlushError((err) => seen.push(err));
+    p.failNext = true;
+    p.failWith = quotaError();
+    col.addNote(NT_BASIC, ['q1', 'a1'], [], deck.id);
+    await expect(col.flush()).rejects.toThrow('quota');
+    expect(seen).toHaveLength(1);
+    expect(seen[0].name).toBe('QuotaExceededError');
+    expect(isQuotaError(col.lastFlushError)).toBe(true);
+    // The next successful flush clears the recorded error.
+    await col.flush();
+    expect(col.lastFlushError).toBeNull();
+  });
+
+  it('recovers the chain after a non-quota write failure too', async () => {
+    const { col, p, deck } = await makeFailing();
+    p.failNext = true;
+    p.failWith = new Error('disk I/O error');
+    col.addNote(NT_BASIC, ['q1', 'a1'], [], deck.id);
+    await expect(col.flush()).rejects.toThrow('disk I/O error');
+    await col.flush();
+    expect(p.data.get('notes')!.size).toBe(2);
   });
 });

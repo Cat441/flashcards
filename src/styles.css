@@ -205,6 +205,10 @@ label.field > span { display: block; font-size: 13px; color: var(--fg-muted); ma
 .toast { position: fixed; left: 50%; bottom: calc(96px + var(--safe-bottom)); transform: translateX(-50%); z-index: 60; background: #1f2937; color: #fff; padding: 10px 16px; border-radius: 12px; font-size: 14px; display: flex; gap: 14px; align-items: center; box-shadow: 0 6px 24px rgb(0 0 0 / 25%); max-width: calc(100vw - 32px); animation: rise .15s; }
 .toast button { background: none; border: 0; color: #93c5fd; font-weight: 600; cursor: pointer; }
 
+/* ---------- storage warning ---------- */
+.storage-banner { position: sticky; top: 0; z-index: 50; display: flex; gap: 12px; align-items: flex-start; background: #b45309; color: #fff; padding: 10px 14px; font-size: 13px; line-height: 1.4; }
+.storage-banner button { flex: none; background: none; border: 0; color: #fff; font-size: 15px; cursor: pointer; padding: 0 2px; }
+
 /* ---------- browse ---------- */
 .search-bar { position: sticky; top: calc(52px + var(--safe-top)); z-index: 9; padding: 8px 12px; background: var(--bg); display: flex; gap: 8px; }
 .search-bar input { min-height: 38px; padding: 7px 12px; background: var(--bg-sunk); border-color: transparent; }

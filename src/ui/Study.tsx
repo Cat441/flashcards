@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { col, navigate, toast, useCol } from './state';
+import { isQuotaError } from '../core/storage';
 import { type Card, CardState, FLAG_COLORS, FLAG_NAMES, type GestureAction, type Rating } from '../core/types';
 import type { NextCard, StudySession } from '../core/collection';
 import { renderCard } from '../core/template';
@@ -83,10 +84,16 @@ export function Study({ deckId }: { deckId: number }) {
     // The review applies in memory synchronously and is flushed to IndexedDB
     // before answer() resolves; the next card shows immediately without
     // waiting on the disk write. A failed flush is surfaced instead of
-    // failing silently: the review stays in memory for this session.
+    // failing silently: the review stays queued and retries on the next flush.
     void col
       .answer(card.id, rating, Math.min(Date.now() - shownAt.current, MAX_ANSWER_MS), session, intentRef.current)
-      .catch(() => toast('Review could not be saved. It may be lost if the app closes.'));
+      .catch(() =>
+        toast(
+          isQuotaError(col.lastFlushError)
+            ? 'Storage is full — the review is kept but not saved. Free device space or delete unused decks or media and it will save on the next change.'
+            : 'Review could not be saved. It may be lost if the app closes.',
+        ),
+      );
     const leech = col.hasTag(card.noteId, 'leech') && !note?.tags.includes('leech');
     if (leech) toast(col.cards.get(card.id)?.suspended ? 'Card is a leech and was suspended' : 'Card is a leech');
     advance();

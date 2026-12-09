@@ -108,6 +108,9 @@ export class Collection {
   private dels = new Map<StoreName, Set<IDBValidKey>>();
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
   private flushing: Promise<void> = Promise.resolve();
+  /** Last flush failure, if any; cleared by the next successful flush. The UI reads this to explain a failed save. */
+  lastFlushError: Error | null = null;
+  private flushErrorListeners = new Set<(err: Error) => void>();
   private listeners = new Set<Listener>();
   private op: UndoEntry | null = null;
   undoStack: UndoEntry[] = [];
@@ -422,10 +425,30 @@ export class Collection {
 
   private scheduleFlush() {
     if (this.flushTimer) return;
-    this.flushTimer = setTimeout(() => void this.flush(), 150);
+    // A failure here is already recorded (lastFlushError) and reported to
+    // onFlushError listeners; swallow the rejection so the timer path never
+    // produces an unhandled rejection.
+    this.flushTimer = setTimeout(() => void this.flush().catch(() => {}), 150);
   }
 
-  /** Writes pending changes to storage. */
+  /** Subscribes to flush failures (quota, I/O errors). Returns an unsubscribe function. */
+  onFlushError(fn: (err: Error) => void): () => void {
+    this.flushErrorListeners.add(fn);
+    return () => this.flushErrorListeners.delete(fn);
+  }
+
+  private notifyFlushError(err: Error) {
+    for (const l of this.flushErrorListeners) l(err);
+  }
+
+  /**
+   * Writes pending changes to storage.
+   *
+   * A rejected write never poisons the chain: the next flush still runs,
+   * and the failed batch is re-queued (without overwriting newer values
+   * queued since) so no write is silently dropped. The rejection still
+   * propagates to this call's awaiter so the UI can explain it.
+   */
   async flush(): Promise<void> {
     if (this.flushTimer) clearTimeout(this.flushTimer);
     this.flushTimer = null;
@@ -439,8 +462,48 @@ export class Collection {
     const dels = this.dels;
     this.puts = new Map();
     this.dels = new Map();
-    this.flushing = this.flushing.then(() => this.persistence.write(puts, dels));
+    const run = async () => {
+      try {
+        await this.persistence.write(puts, dels);
+        this.lastFlushError = null;
+      } catch (e) {
+        const err = e instanceof Error ? e : new Error(String(e));
+        this.requeue(puts, dels);
+        this.lastFlushError = err;
+        this.notifyFlushError(err);
+        throw err;
+      }
+    };
+    // Recover the chain on rejection: .then(run, run) runs the write even
+    // when the previous flush failed, so one bad write cannot block later ones.
+    this.flushing = this.flushing.then(run, run);
     return this.flushing;
+  }
+
+  /**
+   * Merges a failed batch back into the pending queue for retry on the next
+   * flush. Newer values queued since the batch was taken win; a newer
+   * delete wins over an older put and vice versa.
+   */
+  private requeue(puts: Map<StoreName, Map<IDBValidKey, unknown>>, dels: Map<StoreName, Set<IDBValidKey>>) {
+    for (const [store, map] of puts) {
+      let target = this.puts.get(store);
+      if (!target) this.puts.set(store, (target = new Map()));
+      const storeDels = this.dels.get(store);
+      for (const [k, v] of map) {
+        if (target.has(k) || storeDels?.has(k)) continue;
+        target.set(k, v);
+      }
+    }
+    for (const [store, keys] of dels) {
+      let target = this.dels.get(store);
+      if (!target) this.dels.set(store, (target = new Set()));
+      const storePuts = this.puts.get(store);
+      for (const k of keys) {
+        if (storePuts?.has(k)) continue;
+        target.add(k);
+      }
+    }
   }
 
   /** Runs `fn` as one undoable operation. */
