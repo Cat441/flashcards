@@ -269,6 +269,13 @@ export interface Settings {
   newIgnoresReviewLimit: boolean;
   /** First-use tutorial has been shown (or skipped). */
   tutorialSeen: boolean;
+  /**
+   * Simple mode: the settings surface shows only the essentials (new cards per
+   * day, appearance, import/export) and hides the advanced sections behind one
+   * Advanced switch. On by default for everyone, including existing profiles;
+   * turning it off reveals the full settings.
+   */
+  simpleMode: boolean;
 }
 
 export const FLAG_COLORS = ['', '#e5484d', '#f76b15', '#30a46c', '#3e63dd', '#d6409f', '#12a594', '#8e4ec6'];

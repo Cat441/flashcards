@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { Collection } from '../src/core/collection';
+import { Collection, DEFAULT_CONFIG_ID } from '../src/core/collection';
 import { MemoryPersistence, type StoreName } from '../src/core/db';
 import { isQuotaError } from '../src/core/storage';
 import { DEFAULT_W } from '../src/core/fsrs';
@@ -22,16 +22,16 @@ async function make(nNotes = 30) {
 describe('queues and daily limits', () => {
   it('caps new cards by the preset limit and counts answers against parents', async () => {
     const { col, deck, parent } = await make();
-    expect(col.counts(deck.id).new).toBe(20);
-    expect(col.counts(parent.id).new).toBe(20);
+    expect(col.counts(deck.id).new).toBe(10);
+    expect(col.counts(parent.id).new).toBe(10);
     const s = col.startSession(parent.id);
     for (let i = 0; i < 5; i++) {
       const n = col.nextCard(s);
       expect(n.kind).toBe('card');
       if (n.kind === 'card') col.answer(n.card.id, 4, 1000, s);
     }
-    expect(col.counts(parent.id).new).toBe(15);
-    expect(col.counts(deck.id).new).toBe(15);
+    expect(col.counts(parent.id).new).toBe(5);
+    expect(col.counts(deck.id).new).toBe(5);
   });
 
   it('new cards are shown in position order and learning cards come back when due', async () => {
@@ -243,6 +243,31 @@ describe('tutorial seen flag', () => {
     expect(col.settings.tutorialSeen).toBe(false);
     col.saveSettings({ tutorialSeen: true });
     expect(col.settings.tutorialSeen).toBe(true);
+  });
+});
+
+describe('simple mode defaults', () => {
+  it('defaults simpleMode to true and keeps a stored false value', async () => {
+    const col = new Collection(new MemoryPersistence());
+    col.clock = () => T0;
+    await col.load();
+    expect(col.settings.simpleMode).toBe(true);
+    col.saveSettings({ simpleMode: false });
+    expect(col.settings.simpleMode).toBe(false);
+  });
+
+  it('uses the consensus simple defaults for new presets', async () => {
+    const { col } = await make();
+    const conf = col.configs.get(DEFAULT_CONFIG_ID)!;
+    expect(conf.newPerDay).toBe(10);
+    expect(conf.revPerDay).toBe(9999);
+    expect(conf.learnSteps).toEqual([1, 10]);
+    expect(conf.relearnSteps).toEqual([10]);
+    expect(conf.desiredRetention).toBe(0.9);
+    expect(conf.maxIvl).toBe(36500);
+    expect(conf.buryNew).toBe(true);
+    expect(conf.buryReview).toBe(true);
+    expect(conf.buryInterday).toBe(true);
   });
 });
 
