@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { type Card, CardState, type DeckConfig } from '../src/core/types';
+import { type Card, CardState, type DeckConfig, RevlogType } from '../src/core/types';
+import { DEFAULT_W } from '../src/core/fsrs';
 import {
   DEFAULT_CONFIG,
   constrainedIvl,
+  fsrsAllowShortTerm,
   fuzzRange,
   isLeech,
   nextStates,
@@ -162,6 +164,13 @@ describe('SM-2', () => {
     expect(s[1].card.due).toBe(TODAY + 1);
   });
 
+  it('empty learn steps graduate in SM-2, with no short-term learning', () => {
+    const s = nextStates(newCard(), ctx({ conf: conf({ learnSteps: [] }) }));
+    expect(s[1].card.state).toBe(CardState.Review);
+    expect(s[1].card.ivl).toBe(1);
+    expect(s[1].card.due).toBe(TODAY + 1);
+  });
+
   it('respects the maximum interval', () => {
     const s = nextStates(reviewCard(300), ctx({ conf: conf({ maxIvl: 365 }) }));
     expect(s[4].card.ivl).toBe(365);
@@ -207,6 +216,143 @@ describe('FSRS', () => {
     const s = nextStates(reviewCard(30, 2.5), fctx());
     expect(s[3].card.stability).toBeGreaterThan(30);
     expect(s[3].card.difficulty).toBeGreaterThan(0);
+  });
+
+  it('lapse with no relearn steps and a sub-day FSRS interval stays in relearning due in hours', () => {
+    // S=1, D=5, elapsed 1d: FSRS Again stability ~0.317, interval ~0.317d.
+    const card = reviewCard(1, 2.5, 1, { stability: 1, difficulty: 5 });
+    const s = nextStates(card, fctx({ conf: conf({ relearnSteps: [] }) }));
+    const again = s[1];
+    expect(again.card.state).toBe(CardState.Relearning);
+    expect(again.card.step).toBe(0);
+    expect(again.card.ivl).toBe(1);
+    expect(again.card.lapses).toBe(1);
+    expect(again.secs).toBeGreaterThanOrEqual(27000);
+    expect(again.secs).toBeLessThan(28000);
+    expect(again.card.due).toBe(NOW + again.secs * 1000);
+    expect(again.revlogIvl).toBe(-again.secs);
+    expect(again.revlogType).toBe(RevlogType.Review);
+  });
+
+  it('new card again with empty learn steps stays in learning due in hours', () => {
+    // Fresh card: FSRS Again stability w[0]=0.212, interval ~0.212d.
+    const s = nextStates(newCard(), fctx({ conf: conf({ learnSteps: [] }) }));
+    const again = s[1];
+    expect(again.card.state).toBe(CardState.Learning);
+    expect(again.card.step).toBe(0);
+    expect(again.secs).toBeGreaterThanOrEqual(18000);
+    expect(again.secs).toBeLessThan(19000);
+    expect(again.card.due).toBe(NOW + again.secs * 1000);
+    expect(again.revlogIvl).toBe(-again.secs);
+    expect(again.revlogType).toBe(RevlogType.Learn);
+    // Hard/Good/Easy intervals are >= 0.5d, so they graduate as before.
+    expect(s[2].card.state).toBe(CardState.Review);
+    expect(s[3].card.state).toBe(CardState.Review);
+    expect(s[4].card.state).toBe(CardState.Review);
+  });
+
+  it('hard and good stay in short-term learning when their FSRS interval is under half a day', () => {
+    // Learning card just failed (S=0.212), reviewed again the same day:
+    // same-day Good stability ~0.247, interval ~0.247d; Hard stays ~0.212d.
+    const card = newCard({
+      state: CardState.Learning,
+      step: 0,
+      reps: 1,
+      stability: 0.212,
+      difficulty: 7.6,
+      lastReview: NOW,
+    });
+    const s = nextStates(card, fctx({ conf: conf({ learnSteps: [] }) }));
+    expect(s[2].card.state).toBe(CardState.Learning);
+    expect(s[2].secs).toBeGreaterThanOrEqual(18000);
+    expect(s[2].secs).toBeLessThan(19000);
+    expect(s[3].card.state).toBe(CardState.Learning);
+    expect(s[3].secs).toBeGreaterThanOrEqual(21000);
+    expect(s[3].secs).toBeLessThan(22000);
+    // Easy always graduates; its minimum is the fuzzed good interval + 1.
+    expect(s[4].card.state).toBe(CardState.Review);
+    expect(s[4].card.ivl).toBe(2);
+  });
+
+  it('hard and good stay in short-term relearning when their FSRS interval is under half a day', () => {
+    // Relearning card (S=0.3), reviewed again the same day with no steps.
+    const card = reviewCard(1, 2.5, 0, {
+      state: CardState.Relearning,
+      step: 0,
+      stability: 0.3,
+      difficulty: 5,
+      lastReview: NOW,
+    });
+    const s = nextStates(card, fctx({ conf: conf({ relearnSteps: [] }) }));
+    expect(s[1].card.state).toBe(CardState.Relearning);
+    expect(s[1].secs).toBeGreaterThanOrEqual(9000);
+    expect(s[1].secs).toBeLessThan(11000);
+    expect(s[2].card.state).toBe(CardState.Relearning);
+    expect(s[2].secs).toBeGreaterThanOrEqual(25000);
+    expect(s[2].secs).toBeLessThan(27000);
+    expect(s[3].card.state).toBe(CardState.Relearning);
+    expect(s[3].secs).toBeGreaterThanOrEqual(29000);
+    expect(s[3].secs).toBeLessThan(30000);
+    expect(s[3].card.ivl).toBe(1);
+    // Easy always graduates; its minimum is the fuzzed good interval + 1.
+    expect(s[4].card.state).toBe(CardState.Review);
+    expect(s[4].card.ivl).toBe(2);
+  });
+
+  it('intervals of half a day or more still graduate', () => {
+    // Mature lapse: FSRS Again interval ~1.39d.
+    const mature = reviewCard(10, 2.5, 10, { stability: 10, difficulty: 5 });
+    const s = nextStates(mature, fctx({ conf: conf({ relearnSteps: [] }) }));
+    expect(s[1].card.state).toBe(CardState.Review);
+    expect(s[1].card.ivl).toBe(1);
+    expect(s[1].card.due).toBe(TODAY + 1);
+    // Fresh-card Good interval ~2.31d.
+    const fresh = nextStates(newCard(), fctx({ conf: conf({ learnSteps: [] }) }));
+    expect(fresh[3].card.state).toBe(CardState.Review);
+    expect(fresh[3].card.ivl).toBe(2);
+  });
+
+  it('migrated FSRS-4.5 params do not use short-term scheduling', () => {
+    // 17-weight FSRS-4.5 defaults migrate to w[17] = w[18] = 0.
+    const w45 = [
+      0.4872, 1.4003, 3.7145, 13.8206, 5.1618, 1.2298, 0.8975, 0.031, 1.6474, 0.1367,
+      1.0461, 2.1072, 0.0793, 0.3246, 1.587, 0.2272, 2.8755,
+    ];
+    const card = reviewCard(1, 2.5, 1, { stability: 0.5, difficulty: 5 });
+    const s = nextStates(card, fctx({ conf: conf({ relearnSteps: [], fsrsParams: w45 }) }));
+    // The FSRS Again interval is ~0.34d (< 0.5), but short-term is off, so
+    // the lapse graduates to a 1-day review as before.
+    expect(s[1].card.state).toBe(CardState.Review);
+    expect(s[1].card.ivl).toBe(1);
+    expect(s[1].card.due).toBe(TODAY + 1);
+    // Same card with default params stays in relearning due in hours.
+    const d = nextStates(card, fctx({ conf: conf({ relearnSteps: [] }) }));
+    expect(d[1].card.state).toBe(CardState.Relearning);
+    expect(d[1].secs).toBeGreaterThanOrEqual(16000);
+    expect(d[1].secs).toBeLessThan(17500);
+  });
+});
+
+describe('fsrs short-term gate', () => {
+  it('allows short-term with default params, blocks it for zero short-term weights', () => {
+    expect(fsrsAllowShortTerm('fsrs', [])).toBe(true);
+    expect(fsrsAllowShortTerm('fsrs', undefined)).toBe(true);
+    expect(fsrsAllowShortTerm('sm2', [])).toBe(false);
+    expect(fsrsAllowShortTerm('fsrs', [...DEFAULT_W])).toBe(true);
+    const noShortTerm = [...DEFAULT_W];
+    noShortTerm[17] = 0;
+    noShortTerm[18] = 0;
+    expect(fsrsAllowShortTerm('fsrs', noShortTerm)).toBe(false);
+    const oneZero = [...DEFAULT_W];
+    oneZero[18] = 0;
+    expect(fsrsAllowShortTerm('fsrs', oneZero)).toBe(false);
+    // FSRS-4.5 17-weight vectors have no short-term weights.
+    expect(
+      fsrsAllowShortTerm('fsrs', [
+        0.4872, 1.4003, 3.7145, 13.8206, 5.1618, 1.2298, 0.8975, 0.031, 1.6474, 0.1367,
+        1.0461, 2.1072, 0.0793, 0.3246, 1.587, 0.2272, 2.8755,
+      ]),
+    ).toBe(false);
   });
 });
 

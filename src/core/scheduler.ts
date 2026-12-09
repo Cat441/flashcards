@@ -108,11 +108,33 @@ export function currentMemory(card: Card, w: readonly number[], retention: numbe
   return null;
 }
 
+/**
+ * Anki's `fsrs_allow_short_term` (rslib `card_state_updater`): FSRS must be
+ * on, and the parameters must carry short-term stability. Anki allows it when
+ * the stored params have length >= 19 with w[17] > 0 and w[18] > 0, or when
+ * no params are stored (the built-in defaults, which have w[17], w[18] > 0).
+ * A 17-weight FSRS-4.5 vector has no short-term weights, so it stays off
+ * after migration too (w[17] = w[18] = 0). Checked against the raw stored
+ * params, as Anki does, not the normalized weights.
+ *
+ * Anki also has a `fsrs_short_term_with_steps` deck option (default off)
+ * that extends short-term scheduling to the graduation point when steps are
+ * configured. This app has no such option yet, so short-term applies only
+ * when the step list is empty, matching Anki's default for that option.
+ */
+export function fsrsAllowShortTerm(scheduler: SchedulerKind, params: readonly number[] | undefined): boolean {
+  if (scheduler !== 'fsrs') return false;
+  if (!params || params.length === 0) return true;
+  if (params.length >= 19) return params[17] > 0 && params[18] > 0;
+  return false;
+}
+
 /** Computes what each of the four ratings would do to the card. */
 export function nextStates(card: Card, ctx: SchedContext): Record<Rating, Outcome> {
   const { conf, now, today } = ctx;
   const fsrs = ctx.scheduler === 'fsrs';
   const w = normalizeWeights(conf.fsrsParams);
+  const shortTermAllowed = fsrsAllowShortTerm(ctx.scheduler, conf.fsrsParams);
   const retention = conf.desiredRetention;
   const elapsed = elapsedDays(card, ctx);
   const rand = seededRandom(card.id, card.reps);
@@ -155,6 +177,20 @@ export function nextStates(card: Card, ctx: SchedContext): Record<Rating, Outcom
     c.due = today + ivl;
     return { card: c, revlogType: type, revlogIvl: ivl, lastIvl, secs: ivl * 86400, leech: false };
   };
+  /**
+   * A sub-day (re)learning outcome: the card stays in Learning/Relearning,
+   * due in `rawIvl` days. Anki (`learning.rs`, `relearning.rs`, `review.rs`)
+   * truncates the FSRS interval to whole seconds, `(interval * 86400) as u32`.
+   * The caller sets `c.ivl` first when the state carries a review interval
+   * (relearning); learning cards keep their interval as-is, like `learnStep`.
+   */
+  const shortTermLearn = (c: Card, state: CardState, step: number, rawIvl: number, type: RevlogType): Outcome => {
+    c.state = state;
+    c.step = step;
+    const secs = Math.floor(rawIvl * 86400);
+    c.due = now + secs * 1000;
+    return { card: c, revlogType: type, revlogIvl: -secs, lastIvl, secs, leech: false };
+  };
 
   const out = {} as Record<Rating, Outcome>;
 
@@ -168,6 +204,19 @@ export function nextStates(card: Card, ctx: SchedContext): Record<Rating, Outcom
       if (res.kind === 'step') {
         out[g] = learnStep(c, CardState.Learning, res.step, res.mins, RevlogType.Learn);
         continue;
+      }
+      // Steps exhausted: with FSRS short-term scheduling and no steps
+      // configured, a sub-day FSRS interval stays in learning, due in hours,
+      // instead of graduating to a 1-day review (Anki `learning.rs`).
+      // Easy always graduates. A short-term Good still sets the graduation
+      // interval Easy is measured against, as Anki's `answer_easy` does.
+      if (fsrs && g !== 4 && shortTermAllowed && steps.length === 0) {
+        const raw = fsrsIvl(g);
+        if (raw < 0.5) {
+          if (g === 3) goodGradIvl = fit(raw, 1);
+          out[g] = shortTermLearn(c, CardState.Learning, 0, raw, RevlogType.Learn);
+          continue;
+        }
       }
       c.ease = conf.startingEase;
       let ivl: number;
@@ -196,6 +245,13 @@ export function nextStates(card: Card, ctx: SchedContext): Record<Rating, Outcom
       if (conf.relearnSteps.length) {
         c.ivl = lapseIvl;
         o = learnStep(c, CardState.Relearning, 0, conf.relearnSteps[0], RevlogType.Review);
+      } else if (shortTermAllowed && fsrsIvl(1) < 0.5) {
+        // No relearn steps: a sub-day FSRS Again interval stays in
+        // relearning, due in hours, instead of returning to review tomorrow
+        // (Anki `review.rs answer_again`). The stored review interval is the
+        // lapse interval, as in Anki's `again_review`.
+        c.ivl = lapseIvl;
+        o = shortTermLearn(c, CardState.Relearning, 0, fsrsIvl(1), RevlogType.Review);
       } else {
         o = toReview(c, lapseIvl, RevlogType.Review);
       }
@@ -239,6 +295,18 @@ export function nextStates(card: Card, ctx: SchedContext): Record<Rating, Outcom
     if (res.kind === 'step') {
       out[g] = learnStep(c, CardState.Relearning, res.step, res.mins, RevlogType.Relearn);
       continue;
+    }
+    // Steps exhausted: FSRS short-term, as in the learning branch
+    // (Anki `relearning.rs`). Easy always graduates. The stored review
+    // interval is the fitted sub-day interval, as in Anki's relearn state.
+    if (fsrs && g !== 4 && shortTermAllowed && steps.length === 0) {
+      const raw = fsrsIvl(g);
+      if (raw < 0.5) {
+        if (g === 3) goodGradIvl = fit(raw, 1);
+        c.ivl = fit(raw, 1);
+        out[g] = shortTermLearn(c, CardState.Relearning, 0, raw, RevlogType.Relearn);
+        continue;
+      }
     }
     let ivl: number;
     if (fsrs) {
