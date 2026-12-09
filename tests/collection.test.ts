@@ -232,3 +232,14 @@ describe('gathering across subdecks', () => {
     expect(new Set(studyOrder(col, top.id, 10)).size).toBe(3);
   });
 });
+
+describe('tutorial seen flag', () => {
+  it('defaults tutorialSeen to false and keeps a stored true value', async () => {
+    const col = new Collection(new MemoryPersistence());
+    col.clock = () => T0;
+    await col.load();
+    expect(col.settings.tutorialSeen).toBe(false);
+    col.saveSettings({ tutorialSeen: true });
+    expect(col.settings.tutorialSeen).toBe(true);
+  });
+});

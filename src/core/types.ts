@@ -210,6 +210,8 @@ export interface Settings {
   currentDeckId?: number;
   /** Ask to rate with the review limit shared with new cards (Anki v3 default). */
   newIgnoresReviewLimit: boolean;
+  /** First-use tutorial has been shown (or skipped). */
+  tutorialSeen: boolean;
 }
 
 export const FLAG_COLORS = ['', '#e5484d', '#f76b15', '#30a46c', '#3e63dd', '#d6409f', '#12a594', '#8e4ec6'];

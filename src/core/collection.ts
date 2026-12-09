@@ -35,6 +35,7 @@ export const DEFAULT_SETTINGS: Settings = {
   tapAnswer: { left: 'none', center: 'none', right: 'none' },
   swipe: { left: 'again', right: 'good', up: 'easy', down: 'hard' },
   newIgnoresReviewLimit: false,
+  tutorialSeen: false,
 };
 
 export interface Counts {

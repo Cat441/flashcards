@@ -61,7 +61,7 @@ const GESTURES: { label: string; value: GestureAction }[] = [
   { label: 'Replay audio', value: 'replay' },
 ];
 
-export function SettingsScreen() {
+export function SettingsScreen(props: { onShowTutorial: () => void }) {
   useCol();
   const s = col.settings;
   const set = (patch: Partial<S>) => {
@@ -158,6 +158,9 @@ export function SettingsScreen() {
           <Row href="#/notetypes" chevron>Note types</Row>
           <Row href="#/import" chevron>Import / export / backup</Row>
           <Row href="#/help/shortcuts" chevron>Keyboard shortcuts</Row>
+          <Row onClick={() => props.onShowTutorial()} sub="Walk through the basics again">
+            Show tutorial
+          </Row>
         </div>
 
         <div class="group">
@@ -184,7 +187,7 @@ export function SettingsScreen() {
           {col.cards.size} cards · {col.notes.size} notes · {col.revlog.size} reviews
           <br />
           Open source ·{' '}
-          <a href="https://github.com/mlynchdev/anki-flashcards-web" target="_blank" rel="noopener">
+          <a href="https://github.com/stevenfarless/anki-flashcards-web" target="_blank" rel="noopener">
             GitHub
           </a>
         </p>
