@@ -20,11 +20,11 @@ export async function deckMenu(node: DeckNode) {
   const safeName = d.name.replace(/[^\w.-]+/g, '_');
   await actionSheet(d.name, [
     { label: 'Study', run: () => navigate(`study/${d.id}`) },
-    { label: 'Rebuild', run: () => toast(`${col.rebuildFiltered(d.id)} cards gathered`), hidden: !d.dyn },
-    { label: 'Empty', run: () => col.emptyFiltered(d.id), hidden: !d.dyn },
-    { label: 'Edit filtered deck', run: () => navigate(`filtered/${d.id}`), hidden: !d.dyn },
-    { label: 'Options', run: () => navigate(`options/${d.id}`), hidden: !!d.dyn },
-    { label: 'Custom Study', run: () => navigate(`custom-study/${d.id}`), hidden: !!d.dyn },
+    { label: 'Rebuild', run: () => toast(`${col.rebuildFiltered(d.id)} cards gathered`), hidden: col.settings.simpleMode || !d.dyn },
+    { label: 'Empty', run: () => col.emptyFiltered(d.id), hidden: col.settings.simpleMode || !d.dyn },
+    { label: 'Edit filtered deck', run: () => navigate(`filtered/${d.id}`), hidden: col.settings.simpleMode || !d.dyn },
+    { label: 'Options', run: () => navigate(`options/${d.id}`), hidden: col.settings.simpleMode || !!d.dyn },
+    { label: 'Custom Study', run: () => navigate(`custom-study/${d.id}`), hidden: col.settings.simpleMode || !!d.dyn },
     { label: 'Browse cards', run: () => navigate(`browse?q=${encodeURIComponent(`deck:"${d.name}"`)}`) },
     { label: 'Add note here', run: () => navigate(`add?deck=${d.id}`), hidden: !!d.dyn },
     {
@@ -143,7 +143,7 @@ export function DeckList() {
           if (name?.trim()) col.getOrCreateDeck(name);
         },
       },
-      { label: 'Create filtered deck', run: () => navigate('filtered/new') },
+      { label: 'Create filtered deck', run: () => navigate('filtered/new'), hidden: col.settings.simpleMode },
     ]);
 
   return (
