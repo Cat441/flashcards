@@ -178,6 +178,9 @@ export function DeckList() {
                 Add a note
               </button>
             </div>
+            <p class="hint-text" style="text-align:center">
+              Looking for a deck? <a href="#/import">Get a free Spanish starter deck</a>
+            </p>
           </div>
         ) : (
           <>

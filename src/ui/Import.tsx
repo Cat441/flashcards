@@ -136,6 +136,23 @@ export function ImportScreen() {
           </>
         )}
 
+        <div class="group-title">Starter decks</div>
+        <div class="group">
+          <a class="row" href="https://ankiweb.net/shared/info/487439573" target="_blank" rel="noopener">
+            <div class="grow">
+              Spanish: 1,000 most common words
+              <div class="sub">1,000 cards, a sentence on every card, audio and images. Free on AnkiWeb. 205 MB, download on WiFi.</div>
+            </div>
+          </a>
+          <a class="row" href="https://ankiweb.net/shared/info/1713698257" target="_blank" rel="noopener">
+            <div class="grow">
+              Spanish: 9,000 sentences
+              <div class="sub">Sentences with native audio, sorted easy to hard. Free on AnkiWeb. Best after the first 1,000 words.</div>
+            </div>
+          </a>
+        </div>
+        <p class="hint-text">Downloads open in your browser. Then import the .apkg file here.</p>
+
         <div class="group-title">Export</div>
         <div class="group">
           <button
