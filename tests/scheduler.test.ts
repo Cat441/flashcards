@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { type Card, CardState, type DeckConfig, RevlogType } from '../src/core/types';
-import { DEFAULT_W } from '../src/core/fsrs';
+import { DEFAULT_W, memoryFromSm2, nextMemoryState } from '../src/core/fsrs';
 import {
   DEFAULT_CONFIG,
   constrainedIvl,
@@ -216,6 +216,34 @@ describe('FSRS', () => {
     const s = nextStates(reviewCard(30, 2.5), fctx());
     expect(s[3].card.stability).toBeGreaterThan(30);
     expect(s[3].card.difficulty).toBeGreaterThan(0);
+  });
+
+  it('derives SM-2 memory with historical retention, not desired retention', () => {
+    // Review card with no FSRS state, ivl 100, ease 2.5, reviewed on time.
+    // Historical retention 0.9 derives S = 100, D = 5.0036; had desired
+    // retention 0.8 been used instead, S would be ~30 and D ~8.64. Anki's
+    // `set_memory_state` passes the config's historical retention (default
+    // 0.9); desired retention only drives the intervals that follow.
+    const card = reviewCard(100, 2.5, 100);
+    const s = nextStates(card, fctx({ conf: conf({ desiredRetention: 0.8, historicalRetention: 0.9 }) }));
+    const expected = nextMemoryState(DEFAULT_W, memoryFromSm2(DEFAULT_W, 100, 2.5, 0.9), 100, 3);
+    expect(s[3].card.stability).toBeCloseTo(expected.stability, 4);
+    expect(s[3].card.difficulty).toBeCloseTo(expected.difficulty, 4);
+    const wrong = nextMemoryState(DEFAULT_W, memoryFromSm2(DEFAULT_W, 100, 2.5, 0.8), 100, 3);
+    expect(Math.abs(s[3].card.stability! - wrong.stability)).toBeGreaterThan(100);
+    expect(Math.abs(s[3].card.difficulty! - wrong.difficulty)).toBeGreaterThan(1);
+  });
+
+  it('falls back to historical retention 0.9 when the config predates the field', () => {
+    // Stored configs from before this change have no historicalRetention.
+    const card = reviewCard(100, 2.5, 100);
+    const s = nextStates(
+      card,
+      fctx({ conf: conf({ desiredRetention: 0.8, historicalRetention: undefined }) }),
+    );
+    const expected = nextMemoryState(DEFAULT_W, memoryFromSm2(DEFAULT_W, 100, 2.5, 0.9), 100, 3);
+    expect(s[3].card.stability).toBeCloseTo(expected.stability, 4);
+    expect(s[3].card.difficulty).toBeCloseTo(expected.difficulty, 4);
   });
 
   it('lapse with no relearn steps and a sub-day FSRS interval stays in relearning due in hours', () => {

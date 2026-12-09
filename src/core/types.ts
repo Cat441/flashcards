@@ -145,6 +145,13 @@ export interface DeckConfig {
   reviewSort?: 'due' | 'random';
   newMix: NewMix;
   desiredRetention: number;
+  /**
+   * Retention Anki assumes for the card's history when deriving an FSRS memory state from
+   * SM-2 data (`memory_state_from_sm2`), as opposed to `desiredRetention`, which drives
+   * future intervals. Anki's deck config default is 0.9 (`historical_retention`). Stored
+   * configs predating this field read as undefined and fall back to 0.9 at the call sites.
+   */
+  historicalRetention: number;
   /** FSRS weights; empty means use the defaults. */
   fsrsParams: number[];
   mod: number;

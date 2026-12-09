@@ -241,6 +241,7 @@ function mapConfig(c: Json, id: number, now: number): DeckConfig {
     buryReview: c.rev?.bury === undefined ? D.buryReview : !!c.rev.bury,
     newOrder: c.new?.order === 0 ? 'random' : 'due',
     desiredRetention: num(c.desiredRetention, D.desiredRetention),
+    historicalRetention: num(c.historicalRetention, D.historicalRetention),
     fsrsParams: Array.isArray(params) && params.every((x) => typeof x === 'number') ? (params as number[]) : [],
     mod: now,
   };
