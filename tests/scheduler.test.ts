@@ -18,7 +18,7 @@ const ROLL = 4;
 const TODAY = dayOf(NOW, ROLL);
 
 function conf(patch: Partial<DeckConfig> = {}): DeckConfig {
-  return { ...DEFAULT_CONFIG, id: 1, name: 'Default', mod: 0, ...patch };
+  return { ...DEFAULT_CONFIG, id: 1, uid: 'test-config', rev: 1, v: 1, name: 'Default', mod: 0, ...patch };
 }
 
 function ctx(patch: Partial<SchedContext> = {}): SchedContext {
@@ -28,6 +28,9 @@ function ctx(patch: Partial<SchedContext> = {}): SchedContext {
 function newCard(patch: Partial<Card> = {}): Card {
   return {
     id: 1_700_000_000_000,
+    uid: 'test-card',
+    rev: 1,
+    v: 1,
     noteId: 1,
     deckId: 1,
     ord: 0,

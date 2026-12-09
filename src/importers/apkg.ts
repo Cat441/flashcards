@@ -14,6 +14,8 @@ import {
   type Notetype,
   type Revlog,
   type RevlogType,
+  SCHEMA_VERSION,
+  newUuid,
 } from '../core/types';
 import { openDatabase, rows, type ImportResult, tableNames } from './sqljs';
 
@@ -221,6 +223,9 @@ function mapConfig(c: Json, id: number, now: number): DeckConfig {
   return {
     ...structuredClone(D),
     id,
+    uid: newUuid(),
+    rev: 1,
+    v: SCHEMA_VERSION,
     name: String(c.name ?? 'Imported'),
     newPerDay: num(c.new?.perDay, D.newPerDay),
     revPerDay: num(c.rev?.perDay, D.revPerDay),
@@ -404,6 +409,9 @@ export async function importApkg(
         }
         const nt: Notetype = {
           id: existing ? api.newId() : a.id,
+          uid: newUuid(),
+          rev: 1,
+          v: SCHEMA_VERSION,
           name: a.name,
           kind: a.cloze ? 'cloze' : 'standard',
           fields: a.fields.length ? a.fields : ['Front', 'Back'],
@@ -436,6 +444,9 @@ export async function importApkg(
         }
         const note: Note = {
           id: col.notes.has(n.id) ? api.newId() : n.id,
+          uid: newUuid(),
+          rev: 1,
+          v: SCHEMA_VERSION,
           guid: n.guid,
           notetypeId: nt.id,
           fields,
@@ -486,6 +497,9 @@ export async function importApkg(
 
         const card: Card = {
           id: col.cards.has(c.id) ? api.newId() : c.id,
+          uid: newUuid(),
+          rev: 1,
+          v: SCHEMA_VERSION,
           noteId: note.id,
           deckId: deck.id,
           ord: c.ord,
@@ -516,6 +530,8 @@ export async function importApkg(
         if (cardId === undefined || col.revlog.has(r.id)) continue;
         const entry: Revlog = {
           id: r.id,
+          eventId: `legacy-${r.id}`,
+          v: SCHEMA_VERSION,
           cardId,
           ease: Math.max(0, Math.min(4, r.ease)) as Revlog['ease'],
           ivl: r.ivl,

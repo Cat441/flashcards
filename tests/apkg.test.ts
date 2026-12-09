@@ -239,7 +239,7 @@ describe('importApkg (legacy schema)', () => {
     const deck = col.getOrCreateDeck('Existing');
     col.bulk('seed', (api) =>
       api.putCard({
-        id: 5, noteId: 99, deckId: deck.id, ord: 0, state: CardState.New, due: 40, ivl: 0, ease: 0,
+        id: 5, uid: 'test-card', rev: 1, v: 1, noteId: 99, deckId: deck.id, ord: 0, state: CardState.New, due: 40, ivl: 0, ease: 0,
         reps: 0, lapses: 0, step: 0, suspended: false, buried: 0, flag: 0, mod: 0,
       }),
     );

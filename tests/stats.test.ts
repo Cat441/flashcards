@@ -30,6 +30,9 @@ const TODAY = dayOf(NOW, ROLL);
 function card(patch: Partial<Card> = {}): Card {
   return {
     id: 1,
+    uid: 'test-card',
+    rev: 1,
+    v: 1,
     noteId: 1,
     deckId: 1,
     ord: 0,
@@ -54,6 +57,8 @@ function rev(daysAgo: number, patch: Partial<Revlog> = {}, hour = 12): Revlog {
   const ts = dayStart(TODAY - daysAgo, ROLL) + (hour - ROLL) * 3_600_000 + nextId++;
   return {
     id: ts,
+    eventId: `test-event-${ts}`,
+    v: 1,
     cardId: 1,
     ease: 3,
     ivl: 10,

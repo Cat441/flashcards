@@ -20,7 +20,7 @@ function rng(seed: number) {
 }
 
 function row(id: number, cardId: number, ease: 0 | 1 | 2 | 3 | 4, type: 0 | 1 | 2 | 3 | 4, ivl = 1): Revlog {
-  return { id, cardId, ease, ivl, lastIvl: 0, factor: 0, time: 0, type };
+  return { id, cardId, ease, ivl, lastIvl: 0, factor: 0, time: 0, type, eventId: `test-event-${id}`, v: 1 };
 }
 
 const TRUE_W = DEFAULT_W.map((x, i) => {

@@ -1,7 +1,7 @@
 // Imports the SQLite card store described in schema.sql (decks / sources / cards tables).
 // Card text there is plain text, so it is escaped and newlines become <br>.
 import type { Collection } from '../core/collection';
-import { CardState } from '../core/types';
+import { CardState, SCHEMA_VERSION, newUuid } from '../core/types';
 import { NT_BASIC_EXTRA, NT_CLOZE_TEXT } from '../core/notetypes';
 import { cardOrdinals, textToHtml } from '../core/template';
 import { openDatabase, rows, tableNames, type ImportResult } from './sqljs';
@@ -73,7 +73,7 @@ export function importRows(col: Collection, list: CardStoreRow[], opts: { determ
         const n = parts.slice(0, i).join('::');
         let d = col.deckByName(n);
         if (!d) {
-          d = { id: 3_000_000_000 + hash32(n.toLowerCase()), name: n, configId: 1, mod: Date.now() };
+          d = { id: 3_000_000_000 + hash32(n.toLowerCase()), uid: newUuid(), rev: 1, v: SCHEMA_VERSION, name: n, configId: 1, mod: Date.now() };
           api.putDeck(d);
         }
         if (i === parts.length) deckIds.set(name, d.id);
@@ -115,7 +115,7 @@ export function importRows(col: Collection, list: CardStoreRow[], opts: { determ
         const candidate = Math.floor(base / 1000) * 1000 + (r.id % 1000);
         if (!col.notes.has(candidate)) noteId = candidate;
       }
-      api.putNote({ id: noteId, guid, notetypeId: ntId, fields, tags, mod: now });
+      api.putNote({ id: noteId, uid: newUuid(), rev: 1, v: SCHEMA_VERSION, guid, notetypeId: ntId, fields, tags, mod: now });
       for (const ord of cardOrdinals(nt, fields)) {
         const card = col.newCard(noteId, deckIds.get(r.deck)!, ord, opts.deterministic && r.id !== undefined ? r.id : pos);
         if (opts.deterministic && r.id !== undefined) card.id = noteId * 100 + ord;

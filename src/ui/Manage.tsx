@@ -1,6 +1,7 @@
 import { col, navigate, toast, useCol } from './state';
 import { NavBar, Row, actionSheet, confirm, prompt } from './components';
 import type { Notetype } from '../core/types';
+import { newUuid } from '../core/types';
 
 export function TagsScreen() {
   useCol();
@@ -166,7 +167,7 @@ export function NotetypeEditor({ id }: { id: number }) {
           )}
           <Row
             onClick={() => {
-              const copy = { ...structuredClone(nt), id: col.newId(), name: `${nt.name} copy` };
+              const copy = { ...structuredClone(nt), id: col.newId(), uid: newUuid(), rev: 1, name: `${nt.name} copy` };
               col.transact('Clone note type', () => col.putNotetype(copy));
               navigate(`notetype/${copy.id}`);
             }}

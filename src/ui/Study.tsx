@@ -31,6 +31,14 @@ export function Study({ deckId }: { deckId: number }) {
   };
   const next = nextRef.current;
   const showAnswer = showRef.current;
+  // One intent id per card showing: a re-fired rating for the same tap
+  // (double-tap / double keypress before the re-render) reuses its review
+  // event instead of writing a second revlog row. Regenerated whenever the
+  // shown card changes; a genuine second rating gets a new id.
+  const intentRef = useRef('');
+  useEffect(() => {
+    intentRef.current = crypto.randomUUID();
+  }, [next]);
   const cur = () => {
     const n = nextRef.current;
     return n?.kind === 'card' ? col.cards.get(n.card.id) ?? null : null;
@@ -72,7 +80,7 @@ export function Study({ deckId }: { deckId: number }) {
     const card = cur();
     if (!card || !showRef.current) return;
     const note = col.notes.get(card.noteId);
-    col.answer(card.id, rating, Math.min(Date.now() - shownAt.current, MAX_ANSWER_MS), session);
+    col.answer(card.id, rating, Math.min(Date.now() - shownAt.current, MAX_ANSWER_MS), session, intentRef.current);
     const leech = col.hasTag(card.noteId, 'leech') && !note?.tags.includes('leech');
     if (leech) toast(col.cards.get(card.id)?.suspended ? 'Card is a leech and was suspended' : 'Card is a leech');
     advance();
