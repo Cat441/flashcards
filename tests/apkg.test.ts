@@ -408,11 +408,13 @@ describe('importApkg notetype collision (#28)', () => {
     expect(col.notes.get(1700000000101)!.notetypeId).toBe(imported.id);
     // ... and the existing note type is untouched.
     expect(col.notetypes.get(BASIC_ID)!.templates[0].qfmt).toBe('{{Front}}');
-    // The divergence is visible in the import summary (via the skipped-items
-    // list, which is the import summary's only channel for such notes).
-    expect(res.partial).toBe(true);
-    const entry = res.skipped.find((s) => s.kind === 'notetype' && s.label === 'Basic Test');
-    expect(entry?.reason).toMatch(/templates/);
+    // The divergence is visible in the import summary as a notice, not a
+    // skip: the note type was imported (as a separate type), so the import
+    // still completes in full.
+    expect(res.partial).toBe(false);
+    expect(res.skipped).toEqual([]);
+    const notice = res.notices.find((n) => n.label === 'Basic Test');
+    expect(notice?.reason).toMatch(/templates/);
   });
 
   it('imports a new note type when only the CSS differs', async () => {
@@ -427,7 +429,7 @@ describe('importApkg notetype collision (#28)', () => {
     expect(imported.templates[0].qfmt).toBe('{{Front}}');
     expect(col.notes.get(1700000000101)!.notetypeId).toBe(imported.id);
     expect(col.notetypes.get(BASIC_ID)!.css).toBe('.card { color: red; }');
-    const entry = res.skipped.find((s) => s.kind === 'notetype' && s.label === 'Basic Test');
+    const entry = res.notices.find((n) => n.label === 'Basic Test');
     expect(entry?.reason).toMatch(/styling/);
   });
 
@@ -441,7 +443,7 @@ describe('importApkg notetype collision (#28)', () => {
     const imported = nts.find((nt) => nt.id !== BASIC_ID)!;
     expect(imported.fields).toEqual(['Front', 'Back', 'Extra']);
     expect(col.notes.get(1700000000101)!.notetypeId).toBe(imported.id);
-    const entry = res.skipped.find((s) => s.kind === 'notetype' && s.label === 'Basic Test');
+    const entry = res.notices.find((n) => n.label === 'Basic Test');
     expect(entry?.reason).toMatch(/fields/);
   });
 

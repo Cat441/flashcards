@@ -31,7 +31,7 @@ import {
   unsafeMediaNameReason,
   type ImportLimits,
 } from './limits';
-import { countRows, openDatabase, rows, type ImportResult, tableNames } from './sqljs';
+import { countRows, openDatabase, rows, type ImportNotice, type ImportResult, tableNames } from './sqljs';
 
 export type { ImportResult } from './sqljs';
 
@@ -819,6 +819,10 @@ export async function importApkg(
 ): Promise<ImportResult> {
   const lim: ImportLimits = { ...IMPORT_LIMITS, ...opts.limits };
   const log = new SkipLog(lim.maxSkippedReported);
+  // Non-skipped notices (a diverged note type imported as a separate type):
+  // shown in the summary, but nothing was skipped, so they never feed
+  // `partial` or `skippedTotal`.
+  const notices: ImportNotice[] = [];
   const progress = (m: string) => opts.onProgress?.(m);
 
   // Gate 1: file size, before anything is unzipped or parsed.
@@ -958,6 +962,7 @@ export async function importApkg(
       skipped: log.entries,
       skippedTotal: 0,
       partial: false,
+      notices,
     };
 
     // Latest review per card, for lastReview.
@@ -1038,11 +1043,13 @@ export async function importApkg(
             ntMap.set(a.id, existing);
             continue;
           }
-          log.add(
-            'notetype',
-            a.name,
-            `its ${diffs.join(', ')} differ from the existing note type, so it was imported as a separate note type`,
-          );
+          // A diverged definition is a notice, not a skip: the note type
+          // was imported (as a separate type), so nothing was skipped and
+          // the import still completes in full.
+          notices.push({
+            label: a.name,
+            reason: `its ${diffs.join(', ')} differ from the existing note type, so it was imported as a separate note type`,
+          });
         }
         const nt: Notetype = {
           id: existing ? api.newId() : a.id,

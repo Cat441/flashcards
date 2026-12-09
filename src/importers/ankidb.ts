@@ -155,5 +155,6 @@ export function importRows(col: Collection, list: CardStoreRow[], opts: { determ
     skipped: [],
     skippedTotal: 0,
     partial: false,
+    notices: [],
   };
 }
