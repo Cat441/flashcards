@@ -4,6 +4,7 @@ import type { Database } from 'sql.js';
 import type { Collection } from '../core/collection';
 import { DEFAULT_CONFIG_ID, DEFAULT_DECK_ID } from '../core/collection';
 import { DEFAULT_CONFIG } from '../core/scheduler';
+import { formatBytes } from '../core/storage';
 import { dayOf, dayStart } from '../core/time';
 import {
   type Card,
@@ -17,7 +18,17 @@ import {
   SCHEMA_VERSION,
   newUuid,
 } from '../core/types';
-import { openDatabase, rows, type ImportResult, tableNames } from './sqljs';
+import {
+  IMPORT_LIMITS,
+  ImportLimitError,
+  SkipLog,
+  checkFileSize,
+  inspectZip,
+  mediaMimeType,
+  unsafeMediaNameReason,
+  type ImportLimits,
+} from './limits';
+import { countRows, openDatabase, rows, type ImportResult, tableNames } from './sqljs';
 
 export type { ImportResult } from './sqljs';
 
@@ -31,8 +42,10 @@ export interface ProtoField {
   value: number | Uint8Array;
 }
 
-/** Reads all top-level fields of a protobuf message. Stops quietly on truncated input. */
-export function readProto(buf: Uint8Array): ProtoField[] {
+function readProtoImpl(buf: Uint8Array, strict: boolean, label: string): ProtoField[] {
+  const fail = (why: string): never => {
+    throw new Error(`${label}: truncated or malformed protobuf data (${why})`);
+  };
   const out: ProtoField[] = [];
   let pos = 0;
   const varint = (): number | null => {
@@ -49,28 +62,57 @@ export function readProto(buf: Uint8Array): ProtoField[] {
   };
   while (pos < buf.length) {
     const tag = varint();
-    if (tag === null) break;
+    if (tag === null) {
+      if (strict) fail('truncated tag or varint');
+      break;
+    }
     const field = Math.floor(tag / 8);
     const wire = tag % 8;
+    if (strict && field === 0) fail('field number 0 is invalid');
     if (wire === 0) {
       const v = varint();
-      if (v === null) break;
+      if (v === null) {
+        if (strict) fail('truncated varint');
+        break;
+      }
       out.push({ field, wire, value: v });
     } else if (wire === 2) {
       const len = varint();
-      if (len === null || pos + len > buf.length) break;
+      if (len === null || pos + len > buf.length) {
+        if (strict) fail('truncated length-delimited field');
+        break;
+      }
       out.push({ field, wire, value: buf.subarray(pos, pos + len) });
       pos += len;
     } else if (wire === 1 || wire === 5) {
       const n = wire === 1 ? 8 : 4;
-      if (pos + n > buf.length) break;
+      if (pos + n > buf.length) {
+        if (strict) fail('truncated fixed field');
+        break;
+      }
       out.push({ field, wire, value: buf.subarray(pos, pos + n) });
       pos += n;
     } else {
+      if (strict) fail(`unsupported wire type ${wire}`);
       break; // groups / unknown wire types: give up
     }
   }
   return out;
+}
+
+/** Reads all top-level fields of a protobuf message. Stops quietly on truncated input. */
+export function readProto(buf: Uint8Array): ProtoField[] {
+  return readProtoImpl(buf, false, '');
+}
+
+/**
+ * Strict protobuf reader: throws on truncated or malformed input instead of
+ * stopping quietly. Used for data that decides what gets imported, so a
+ * corrupt package fails with a clear error rather than importing a wrong
+ * collection.
+ */
+export function readProtoStrict(buf: Uint8Array, label: string): ProtoField[] {
+  return readProtoImpl(buf, true, label);
 }
 
 const utf8 = new TextDecoder();
@@ -103,8 +145,8 @@ export function isZstd(b: Uint8Array): boolean {
 /** Parses the new-format `media` manifest: MediaEntries { repeated MediaEntry entries = 1 { string name = 1 } }. */
 export function parseMediaManifest(raw: Uint8Array): string[] {
   const names: string[] = [];
-  for (const e of readProto(raw)) {
-    if (e.field === 1 && e.wire === 2) names.push(protoString(readProto(e.value as Uint8Array), 1));
+  for (const e of readProtoStrict(raw, 'The media list in this package')) {
+    if (e.field === 1 && e.wire === 2) names.push(protoString(readProtoStrict(e.value as Uint8Array, 'The media list in this package'), 1));
   }
   return names;
 }
@@ -141,13 +183,34 @@ function parseJson(s: unknown): Json {
   }
 }
 
+/**
+ * Strict JSON reader for blobs that decide what gets imported (the col
+ * models/decks/config, the legacy media manifest). Malformed JSON fails the
+ * import with a clear error instead of degrading to `{}` and importing a
+ * wrong collection. Per-card `data` blobs keep the lenient parseJson: they
+ * only carry optional scheduling extras.
+ */
+function parseJsonStrict(s: unknown, label: string): Json {
+  if (typeof s !== 'string' || !s.trim()) return {};
+  let v: unknown;
+  try {
+    v = JSON.parse(s);
+  } catch {
+    throw new Error(`${label} is malformed JSON and could not be read; the import was stopped`);
+  }
+  if (!v || typeof v !== 'object' || Array.isArray(v)) {
+    throw new Error(`${label} is not the JSON object this package should contain; the import was stopped`);
+  }
+  return v as Json;
+}
+
 function readLegacy(db: Database): { notetypes: AnkiNotetype[]; decks: AnkiDeck[]; dconf: Json; crt: number } {
   const col = rows<{ crt: number; models: string; decks: string; dconf: string }>(
     db,
     'SELECT crt, models, decks, dconf FROM col LIMIT 1',
   )[0];
   if (!col) throw new Error('Not an Anki collection: col table is empty');
-  const models = parseJson(col.models);
+  const models = parseJsonStrict(col.models, 'The note types in this collection');
   const notetypes: AnkiNotetype[] = Object.values<Json>(models).map((m) => ({
     id: Number(m.id),
     name: String(m.name ?? 'Imported'),
@@ -159,13 +222,13 @@ function readLegacy(db: Database): { notetypes: AnkiNotetype[]; decks: AnkiDeck[
     css: String(m.css ?? ''),
     sortField: Number(m.sortf ?? 0) || 0,
   }));
-  const decks: AnkiDeck[] = Object.values<Json>(parseJson(col.decks)).map((d) => ({
+  const decks: AnkiDeck[] = Object.values<Json>(parseJsonStrict(col.decks, 'The decks in this collection')).map((d) => ({
     id: Number(d.id),
     name: deckNameFromAnki(String(d.name ?? '')),
     filtered: !!d.dyn,
     conf: d.conf !== undefined ? Number(d.conf) : undefined,
   }));
-  return { notetypes, decks, dconf: parseJson(col.dconf), crt: Number(col.crt) };
+  return { notetypes, decks, dconf: parseJsonStrict(col.dconf, 'The deck options in this collection'), crt: Number(col.crt) };
 }
 
 function readModern(db: Database): { notetypes: AnkiNotetype[]; decks: AnkiDeck[]; crt: number } {
@@ -180,7 +243,7 @@ function readModern(db: Database): { notetypes: AnkiNotetype[]; decks: AnkiDeck[
     db,
     'SELECT id, name, config FROM notetypes',
   ).map((n) => {
-    const cfg = readProto(n.config ?? new Uint8Array());
+    const cfg = readProtoStrict(n.config ?? new Uint8Array(), `The config of note type "${n.name}"`);
     return {
       id: Number(n.id),
       name: n.name,
@@ -189,7 +252,7 @@ function readModern(db: Database): { notetypes: AnkiNotetype[]; decks: AnkiDeck[
       templates: tmplRows
         .filter((t) => t.ntid === n.id)
         .map((t) => {
-          const tc = readProto(t.config ?? new Uint8Array());
+          const tc = readProtoStrict(t.config ?? new Uint8Array(), `A template config of note type "${n.name}"`);
           return { name: t.name, qfmt: protoString(tc, 1), afmt: protoString(tc, 2) };
         }),
       css: protoString(cfg, 3),
@@ -201,7 +264,7 @@ function readModern(db: Database): { notetypes: AnkiNotetype[]; decks: AnkiDeck[
     'SELECT id, name, kind FROM decks',
   ).map((d) => {
     // DeckKind oneof: normal = 1, filtered = 2.
-    const kind = d.kind ? readProto(d.kind) : [];
+    const kind = d.kind ? readProtoStrict(d.kind, `The kind of deck "${d.name}"`) : [];
     return { id: Number(d.id), name: deckNameFromAnki(d.name), filtered: kind.some((f) => f.field === 2) };
   });
   return { notetypes, decks, crt: Number(col.crt) };
@@ -296,36 +359,97 @@ function sameFields(a: string[], b: string[]): boolean {
   return a.length === b.length && a.every((x, i) => x === b[i]);
 }
 
+/**
+ * Decompresses zstd data into a bounded buffer, so a hostile file cannot
+ * expand without limit before the size cap is checked. When the output does
+ * not fit the buffer the call fails, which is reported as corrupt-or-oversize
+ * data rather than as a silent truncation.
+ */
+function decompressBounded(bytes: Uint8Array, maxBytes: number, label: string): Uint8Array {
+  let out: Uint8Array;
+  try {
+    out = decompress(bytes, new Uint8Array(maxBytes + 1));
+  } catch {
+    throw new Error(`${label} could not be decompressed (corrupt compressed data, or larger than the ${formatBytes(maxBytes)} limit)`);
+  }
+  if (out.length > maxBytes) {
+    throw new ImportLimitError(`${label} expands to over ${formatBytes(maxBytes)}; the import was stopped`);
+  }
+  return out;
+}
+
 // ---------- main entry ----------
 
 export async function importApkg(
   col: Collection,
   data: Uint8Array,
-  opts: { onProgress?: (msg: string) => void } = {},
+  opts: { onProgress?: (msg: string) => void; limits?: Partial<ImportLimits> } = {},
 ): Promise<ImportResult> {
+  const lim: ImportLimits = { ...IMPORT_LIMITS, ...opts.limits };
+  const log = new SkipLog(lim.maxSkippedReported);
   const progress = (m: string) => opts.onProgress?.(m);
+
+  // Gate 1: file size, before anything is unzipped or parsed.
+  checkFileSize('package.apkg', data.length, lim);
+
   progress('Unzipping package');
-  const files = unzipSync(data);
+  // Gate 2: zip pre-check (entry count, total size, compression ratio) reads
+  // the central directory only, so a ZIP bomb is stopped before decompression.
+  inspectZip(data, lim);
+  let files: Record<string, Uint8Array>;
+  try {
+    files = unzipSync(data);
+  } catch {
+    throw new Error('Could not unzip this package (corrupt or unsupported zip file)');
+  }
 
   let format: string;
   let dbBytes: Uint8Array;
   if (files['collection.anki21b']) {
     format = 'anki21b';
-    dbBytes = decompress(files['collection.anki21b']);
+    dbBytes = decompressBounded(files['collection.anki21b'], lim.maxDbBytes, 'The collection database in this package');
   } else if (files['collection.anki21']) {
     format = 'anki21';
-    dbBytes = isZstd(files['collection.anki21']) ? decompress(files['collection.anki21']) : files['collection.anki21'];
+    dbBytes = isZstd(files['collection.anki21'])
+      ? decompressBounded(files['collection.anki21'], lim.maxDbBytes, 'The collection database in this package')
+      : files['collection.anki21'];
   } else if (files['collection.anki2']) {
     format = 'anki2';
     dbBytes = files['collection.anki2'];
   } else {
     throw new Error('No Anki collection found in this package');
   }
+  if (dbBytes.length > lim.maxDbBytes) {
+    throw new ImportLimitError(
+      `The collection database is ${formatBytes(dbBytes.length)}, over the ${formatBytes(lim.maxDbBytes)} limit.`,
+    );
+  }
 
   progress('Reading collection');
   const db = await openDatabase(dbBytes);
   try {
-    const modern = tableNames(db).has('notetypes');
+    const tables = tableNames(db);
+    if (!tables.has('col')) throw new Error('Not an Anki collection: the col table is missing');
+    for (const t of ['notes', 'cards', 'revlog']) {
+      if (!tables.has(t)) throw new Error(`Not an Anki collection: the ${t} table is missing`);
+    }
+    // Gate 3: row counts, before any row is loaded into memory.
+    const noteCount = countRows(db, 'notes');
+    const cardCount = countRows(db, 'cards');
+    const revlogCount = countRows(db, 'revlog');
+    if (noteCount > lim.maxNotes) {
+      throw new ImportLimitError(`This package has ${noteCount.toLocaleString()} notes, over the ${lim.maxNotes.toLocaleString()}-note limit.`);
+    }
+    if (cardCount > lim.maxCards) {
+      throw new ImportLimitError(`This package has ${cardCount.toLocaleString()} cards, over the ${lim.maxCards.toLocaleString()}-card limit.`);
+    }
+    if (revlogCount > lim.maxRevlog) {
+      throw new ImportLimitError(
+        `This package has ${revlogCount.toLocaleString()} review history entries, over the ${lim.maxRevlog.toLocaleString()}-entry limit.`,
+      );
+    }
+
+    const modern = tables.has('notetypes');
     const parsed = modern ? { ...readModern(db), dconf: {} as Json } : readLegacy(db);
     const rollover = col.settings.rolloverHour;
     const crtDay = dayOf(parsed.crt * 1000, rollover);
@@ -340,11 +464,19 @@ export async function importApkg(
       'SELECT id, cid, ease, ivl, lastIvl, factor, time, type FROM revlog ORDER BY id',
     );
 
+    // The media manifest is parsed and validated before any record is
+    // written, so a malformed manifest fails the import cleanly instead of
+    // leaving notes and cards imported with no media.
+    const mediaEntries = parseMediaEntries(files, lim);
+
     // Decks that actually hold cards (through odid for filtered decks).
     const usedDecks = new Set<number>();
     for (const c of cardRows) usedDecks.add(c.odid ? c.odid : c.did);
 
     const ankiDecks = parsed.decks.filter((d) => !d.filtered && !(d.id === 1 && !usedDecks.has(1)));
+    for (const d of parsed.decks) {
+      if (d.filtered) log.add('deck', d.name || `deck ${d.id}`, 'Filtered decks are not imported');
+    }
     const deckById = new Map<number, Deck>();
     const newDeckIds = new Set<number>();
     for (const d of ankiDecks) {
@@ -357,7 +489,18 @@ export async function importApkg(
     // Default (id 1) may be used by cards even if it was skipped above for being empty; map it lazily.
     const fallbackDeck = () => deckById.get(1) ?? col.decks.get(DEFAULT_DECK_ID)!;
 
-    const result: ImportResult = { format, notesAdded: 0, notesUpdated: 0, cards: 0, decks: ankiDecks.length, revlog: 0, media: 0 };
+    const result: ImportResult = {
+      format,
+      notesAdded: 0,
+      notesUpdated: 0,
+      cards: 0,
+      decks: ankiDecks.length,
+      revlog: 0,
+      media: 0,
+      skipped: log.entries,
+      skippedTotal: 0,
+      partial: false,
+    };
 
     // Latest review per card, for lastReview.
     const lastReviewByCard = new Map<number, number>();
@@ -426,9 +569,13 @@ export async function importApkg(
 
       // --- notes ---
       const noteMap = new Map<number, Note>(); // anki nid -> our note (new notes only)
+      const updatedNotes = new Map<number, Note>(); // anki nid -> existing note, updated in place
       for (const n of noteRows) {
         const nt = ntMap.get(n.mid);
-        if (!nt) continue;
+        if (!nt) {
+          log.add('note', `note ${n.id}`, `its note type (id ${n.mid}) is not in this package`);
+          continue;
+        }
         const fields = String(n.flds ?? '').split('\x1f');
         while (fields.length < nt.fields.length) fields.push('');
         if (fields.length > nt.fields.length) fields.length = nt.fields.length;
@@ -439,6 +586,7 @@ export async function importApkg(
         const existing = col.noteByGuid(n.guid);
         if (existing) {
           api.putNote({ ...existing, fields, tags, mod: now });
+          updatedNotes.set(n.id, existing);
           result.notesUpdated++;
           continue;
         }
@@ -463,10 +611,20 @@ export async function importApkg(
       const newBase = col.nextNewPosition();
       const configFor = (deck: Deck) => col.configs.get(deck.configId) ?? col.configs.get(DEFAULT_CONFIG_ID);
       for (const c of cardRows) {
-        const note = noteMap.get(c.nid);
-        if (!note) continue;
+        const note = noteMap.get(c.nid) ?? updatedNotes.get(c.nid);
+        if (!note) {
+          log.add('card', `card ${c.id}`, 'its note was skipped or is missing from this package');
+          continue;
+        }
         const nt = col.notetypes.get(note.notetypeId)!;
-        if (nt.kind === 'standard' && c.ord >= nt.templates.length) continue;
+        if (nt.kind === 'standard' && c.ord >= nt.templates.length) {
+          log.add('card', `card ${c.id}`, `template ${c.ord} does not exist on note type "${nt.name}"`);
+          continue;
+        }
+        // Re-import: the card is already in the collection, so there is
+        // nothing to do (and re-creating it would duplicate it). This is not
+        // a drop, so it is not reported as skipped.
+        if (updatedNotes.has(c.nid) && col.cards.has(c.id)) continue;
 
         const homeId = c.odid ? c.odid : c.did;
         const deck = deckById.get(homeId) ?? fallbackDeck();
@@ -527,7 +685,14 @@ export async function importApkg(
       // --- revlog ---
       for (const r of revlogRows) {
         const cardId = cardMap.get(r.cid);
-        if (cardId === undefined || col.revlog.has(r.id)) continue;
+        if (cardId === undefined || col.revlog.has(r.id)) {
+          log.add(
+            'revlog',
+            `review ${r.id}`,
+            cardId === undefined ? 'its card was skipped or is missing from this package' : 'it was already imported',
+          );
+          continue;
+        }
         const entry: Revlog = {
           id: r.id,
           eventId: `legacy-${r.id}`,
@@ -547,39 +712,98 @@ export async function importApkg(
 
     // --- media ---
     progress('Importing media');
-    result.media = await importMedia(col, files, progress);
+    result.media = await importMedia(col, files, mediaEntries, progress, lim, log);
 
     progress('Saving');
     await col.flush();
+    result.skippedTotal = log.total;
+    result.partial = log.partial;
     return result;
   } finally {
     db.close();
   }
 }
 
+/**
+ * Parses and validates the media manifest before any record is written.
+ * Returns the zip-entry -> filename map and whether media blobs are
+ * individually zstd-compressed (modern packages).
+ */
+function parseMediaEntries(
+  files: Record<string, Uint8Array>,
+  lim: ImportLimits,
+): { names: Map<string, string>; modern: boolean } {
+  const manifest = files['media'];
+  if (!manifest || !manifest.length) return { names: new Map(), modern: false };
+  let modern = false;
+  let names: Map<string, string>;
+  if (isZstd(manifest)) {
+    modern = true;
+    const raw = decompressBounded(manifest, lim.maxMediaManifestBytes, 'The media list in this package');
+    names = new Map(parseMediaManifest(raw).map((n, i) => [String(i), n]));
+  } else {
+    const j = parseJsonStrict(utf8.decode(manifest), 'The media list in this package');
+    names = new Map(Object.entries(j).map(([k, v]) => [k, String(v)]));
+  }
+  if (names.size > lim.maxMediaFiles) {
+    throw new ImportLimitError(
+      `This package lists ${names.size.toLocaleString()} media files, over the ${lim.maxMediaFiles.toLocaleString()}-file limit.`,
+    );
+  }
+  return { names, modern };
+}
+
 async function importMedia(
   col: Collection,
   files: Record<string, Uint8Array>,
+  manifest: { names: Map<string, string>; modern: boolean },
   progress: (m: string) => void,
+  lim: ImportLimits,
+  log: SkipLog,
 ): Promise<number> {
-  const manifest = files['media'];
-  if (!manifest || !manifest.length) return 0;
-  let modern = false;
-  let names: Map<string, string>; // zip entry -> filename
-  if (isZstd(manifest)) {
-    modern = true;
-    names = new Map(parseMediaManifest(decompress(manifest)).map((n, i) => [String(i), n]));
-  } else {
-    const j = parseJson(utf8.decode(manifest));
-    names = new Map(Object.entries(j).map(([k, v]) => [k, String(v)]));
-  }
+  const { names, modern } = manifest;
   let count = 0;
+  let totalBytes = 0;
   const total = names.size;
   for (const [entry, name] of names) {
+    const unsafe = unsafeMediaNameReason(name);
+    if (unsafe) {
+      log.add('media', name, `skipped: ${unsafe}`);
+      continue;
+    }
+    const mime = mediaMimeType(name);
+    if (!mime) {
+      const ext = name.includes('.') ? name.split('.').pop()!.toLowerCase() : '(no extension)';
+      log.add('media', name, `skipped: ".${ext}" files are not supported (images and audio only)`);
+      continue;
+    }
     const bytes = files[entry];
-    if (!bytes || !name || name.includes('/') || name.includes('\\')) continue;
-    const content = modern && isZstd(bytes) ? decompress(bytes) : bytes;
-    await col.putMedia(name, new Blob([content as BlobPart]));
+    if (!bytes) {
+      log.add('media', name, 'skipped: listed in the media list but missing from the package');
+      continue;
+    }
+    let content: Uint8Array;
+    try {
+      content =
+        modern && isZstd(bytes)
+          ? decompressBounded(bytes, lim.maxMediaFileBytes, `Media file "${name}"`)
+          : bytes;
+    } catch {
+      log.add('media', name, 'skipped: could not be decompressed, or it expands past the per-file media limit');
+      continue;
+    }
+    if (content.length > lim.maxMediaFileBytes) {
+      log.add('media', name, `skipped: ${formatBytes(content.length)} is over the ${formatBytes(lim.maxMediaFileBytes)} per-file media limit`);
+      continue;
+    }
+    if (totalBytes + content.length > lim.maxMediaTotalBytes) {
+      // Every remaining file is reported by name; SkipLog caps how many are
+      // listed, while the total is always counted.
+      log.add('media', name, `skipped: total media size is over the ${formatBytes(lim.maxMediaTotalBytes)} limit`);
+      continue;
+    }
+    totalBytes += content.length;
+    await col.putMedia(name, new Blob([content as BlobPart], { type: mime }));
     count++;
     if (count % 200 === 0) progress(`Importing media (${count}/${total})`);
   }

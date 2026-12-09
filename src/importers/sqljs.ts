@@ -16,7 +16,18 @@ export function getSql(): Promise<SqlJsStatic> {
   return sqlPromise;
 }
 
+const SQLITE_HEADER = 'SQLite format 3\0';
+
+/**
+ * Opens a SQLite database from bytes. A bad header fails here with a clear
+ * message instead of surfacing as a cryptic sql.js error (or, worse, an
+ * empty database) later in the import.
+ */
 export async function openDatabase(bytes: Uint8Array): Promise<Database> {
+  const head = new TextDecoder().decode(bytes.slice(0, 16));
+  if (bytes.length < 16 || head !== SQLITE_HEADER) {
+    throw new Error('Not a valid SQLite database: the file header is missing or corrupt');
+  }
   const SQL = await getSql();
   return new SQL.Database(bytes);
 }
@@ -31,8 +42,22 @@ export function rows<T = Record<string, unknown>>(db: Database, sql: string, par
   return out;
 }
 
+/** Row count for a table, without loading the rows. Used to enforce import row caps. */
+export function countRows(db: Database, table: string): number {
+  return rows<{ n: number }>(db, `SELECT COUNT(*) AS n FROM "${table}"`)[0]?.n ?? 0;
+}
+
 export function tableNames(db: Database): Set<string> {
   return new Set(rows<{ name: string }>(db, "SELECT name FROM sqlite_master WHERE type IN ('table','view')").map((r) => r.name));
+}
+
+/** One item an import skipped, with the reason, for the import summary. */
+export interface ImportSkipped {
+  kind: 'note' | 'card' | 'media' | 'notetype' | 'revlog' | 'deck';
+  /** What was skipped, e.g. a note id or a media filename. */
+  label: string;
+  /** Why it was skipped, in plain language. */
+  reason: string;
 }
 
 export interface ImportResult {
@@ -43,4 +68,10 @@ export interface ImportResult {
   decks: number;
   revlog: number;
   media: number;
+  /** First skipped items (capped, see SkipLog); the full count is in skippedTotal. */
+  skipped: ImportSkipped[];
+  /** Total skipped items, including ones beyond the listed entries. */
+  skippedTotal: number;
+  /** True when anything was skipped: the import completed only in part. */
+  partial: boolean;
 }

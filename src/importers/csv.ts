@@ -1,6 +1,8 @@
 import type { Collection } from '../core/collection';
 import { SCHEMA_VERSION, newUuid } from '../core/types';
 import { cardOrdinals } from '../core/template';
+import { formatBytes } from '../core/storage';
+import { IMPORT_LIMITS, ImportLimitError, SkipLog, type ImportLimits } from './limits';
 import type { ImportResult } from './sqljs';
 
 /** Parses delimited text (RFC 4180 quoting). */
@@ -103,13 +105,27 @@ export interface CsvOptions {
   /** Column holding space separated tags, 1-based; 0 = none. */
   tagsColumn: number;
   extraTags: string[];
+  /** Resource-limit overrides (tests use small caps). */
+  limits?: Partial<ImportLimits>;
 }
 
 export function importCsv(col: Collection, text: string, opts: CsvOptions): ImportResult {
+  const lim: ImportLimits = { ...IMPORT_LIMITS, ...opts.limits };
+  if (text.length > lim.maxTextFileBytes) {
+    throw new ImportLimitError(
+      `This text file is over the ${formatBytes(lim.maxTextFileBytes)} import limit. Split it and try again.`,
+    );
+  }
+  const log = new SkipLog(lim.maxSkippedReported);
   const { headers, body } = readHeaders(text.replace(/^﻿/, ''));
   const delim = headers.separator ?? sniffDelimiter(body);
   let table = parseDelimited(body, delim);
   if (opts.hasHeader) table = table.slice(1);
+  if (table.length > lim.maxCsvRows) {
+    throw new ImportLimitError(
+      `This file has ${table.length.toLocaleString()} rows, over the ${lim.maxCsvRows.toLocaleString()}-row limit. Split it and try again.`,
+    );
+  }
   const html = headers.html ?? opts.html;
   const tagsCol = headers.tagsColumn ?? opts.tagsColumn;
   const deckCol = headers.deckColumn ?? 0;
@@ -126,7 +142,9 @@ export function importCsv(col: Collection, text: string, opts: CsvOptions): Impo
   let cards = 0;
   col.bulk('Import', (api) => {
     let pos = col.nextNewPosition();
+    let rowNum = opts.hasHeader ? 1 : 0;
     for (const r of table) {
+      rowNum++;
       const values: string[] = [];
       let tags: string[] = [...opts.extraTags];
       r.forEach((v, i) => {
@@ -139,7 +157,10 @@ export function importCsv(col: Collection, text: string, opts: CsvOptions): Impo
         fields[nt.fields.length - 1] += values.slice(nt.fields.length).map((v) => `<br>${v}`).join('');
       }
       const ords = cardOrdinals(nt, fields);
-      if (!ords.length) continue;
+      if (!ords.length) {
+        log.add('note', `row ${rowNum}`, 'no cards could be made from this row (blank fields, or a cloze with no deletion)');
+        continue;
+      }
       const deckId = (deckCol && decks.get(r[deckCol - 1])) || fallbackDeck;
       const noteId = api.newId();
       api.putNote({ id: noteId, uid: newUuid(), rev: 1, v: SCHEMA_VERSION, guid: `csv-${noteId.toString(36)}`, notetypeId: nt.id, fields, tags, mod: Date.now() });
@@ -151,7 +172,18 @@ export function importCsv(col: Collection, text: string, opts: CsvOptions): Impo
       added++;
     }
   });
-  return { format: 'Text/CSV', notesAdded: added, notesUpdated: 0, cards, decks: decks.size, revlog: 0, media: 0 };
+  return {
+    format: 'Text/CSV',
+    notesAdded: added,
+    notesUpdated: 0,
+    cards,
+    decks: decks.size,
+    revlog: 0,
+    media: 0,
+    skipped: log.entries,
+    skippedTotal: log.total,
+    partial: log.partial,
+  };
 }
 
 function escape(v: string): string {

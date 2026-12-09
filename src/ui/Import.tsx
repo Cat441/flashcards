@@ -1,6 +1,7 @@
 import { useRef, useState } from 'preact/hooks';
 import { col, downloadFile, navigate, toast, useCol } from './state';
 import { flushErrorMessage, isQuotaError } from '../core/storage';
+import { checkFileSize } from '../importers/limits';
 import { NavBar, SelectRow, SwitchRow, confirm } from './components';
 import type { ImportResult } from '../importers/sqljs';
 import { DEFAULT_DECK_ID } from '../core/collection';
@@ -9,6 +10,9 @@ import { NT_BASIC } from '../core/notetypes';
 type Pending = { kind: 'csv'; name: string; text: string };
 
 async function detectAndImport(file: File, onProgress: (m: string) => void): Promise<ImportResult | Pending> {
+  // The size gate runs before the file is read, so an over-cap file is
+  // rejected without loading it into memory.
+  checkFileSize(file.name, file.size);
   const buf = new Uint8Array(await file.arrayBuffer());
   const head = new TextDecoder().decode(buf.slice(0, 16));
   if (buf[0] === 0x50 && buf[1] === 0x4b) {
@@ -114,14 +118,15 @@ export function ImportScreen() {
             />
             <p class="hint-text">
               Files are read in your browser and stored locally in IndexedDB. Nothing is uploaded. Importing the same
-              file again updates existing notes instead of duplicating them.
+              file again updates existing notes instead of duplicating them. Size limits: packages and databases up to
+              500 MB, text files and JSON backups up to 100 MB.
             </p>
           </>
         )}
 
         {result && (
           <>
-            <div class="group-title">Imported</div>
+            <div class="group-title">{result.partial ? 'Partial import' : 'Imported'}</div>
             <div class="group">
               <div class="row static"><div class="grow">Format</div><div class="value">{result.format}</div></div>
               <div class="row static"><div class="grow">New notes</div><div class="value">{result.notesAdded}</div></div>
@@ -130,7 +135,31 @@ export function ImportScreen() {
               <div class="row static"><div class="grow">Decks</div><div class="value">{result.decks}</div></div>
               <div class="row static"><div class="grow">Review history</div><div class="value">{result.revlog}</div></div>
               <div class="row static"><div class="grow">Media files</div><div class="value">{result.media}</div></div>
+              {result.partial && (
+                <div class="row static"><div class="grow">Skipped</div><div class="value">{result.skippedTotal}</div></div>
+              )}
             </div>
+            {result.partial && (
+              <>
+                <div class="group-title">Skipped ({result.skippedTotal})</div>
+                <div class="group">
+                  {result.skipped.map((s, i) => (
+                    <div class="row static" key={i}>
+                      <div class="grow">
+                        {s.label}
+                        <div class="sub">{s.reason}</div>
+                      </div>
+                      <div class="value">{s.kind}</div>
+                    </div>
+                  ))}
+                  {result.skippedTotal > result.skipped.length && (
+                    <div class="row static">
+                      <div class="grow">…and {result.skippedTotal - result.skipped.length} more skipped items (first {result.skipped.length} shown)</div>
+                    </div>
+                  )}
+                </div>
+              </>
+            )}
             <button class="btn primary block" onClick={() => navigate('', true)}>
               Go to decks
             </button>
