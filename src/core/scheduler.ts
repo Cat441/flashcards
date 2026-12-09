@@ -330,8 +330,8 @@ export function isLeech(lapses: number, threshold: number): boolean {
 }
 
 export const DEFAULT_CONFIG: Omit<DeckConfig, 'id' | 'uid' | 'rev' | 'v' | 'name' | 'mod'> = {
-  newPerDay: 20,
-  revPerDay: 200,
+  newPerDay: 10,
+  revPerDay: 9999,
   learnSteps: [1, 10],
   relearnSteps: [10],
   graduatingIvl: 1,
@@ -345,9 +345,9 @@ export const DEFAULT_CONFIG: Omit<DeckConfig, 'id' | 'uid' | 'rev' | 'v' | 'name
   minIvl: 1,
   leechThreshold: 8,
   leechAction: 'tag',
-  buryNew: false,
-  buryReview: false,
-  buryInterday: false,
+  buryNew: true,
+  buryReview: true,
+  buryInterday: true,
   newOrder: 'due',
   newGather: 'deck',
   reviewSort: 'due',
