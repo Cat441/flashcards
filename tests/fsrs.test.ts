@@ -10,6 +10,7 @@ import {
   nextMemoryState,
   nextRecallStability,
   nextShortTermStability,
+  normalizeWeights,
   retrievability,
 } from '../src/core/fsrs';
 
@@ -77,5 +78,81 @@ describe('FSRS-6 port matches ts-fsrs', () => {
       expect(ours.stability).toBeCloseTo(theirs.stability, 4);
       expect(ours.difficulty).toBeCloseTo(theirs.difficulty, 4);
     }
+  });
+});
+
+/** Genuine FSRS-4.5 default weights (17), as published by open-spaced-repetition. */
+const FSRS45_DEFAULT_W = [
+  0.4872, 1.4003, 3.7145, 13.8206, 5.1618, 1.2298, 0.8975, 0.031, 1.6474, 0.1367, 1.0461, 2.1072,
+  0.0793, 0.3246, 1.587, 0.2272, 2.8755,
+];
+
+/** FSRS-5 default weights (19), as published by open-spaced-repetition. */
+const FSRS5_DEFAULT_W = [
+  0.40255, 1.18385, 3.173, 15.69105, 7.1949, 0.5345, 1.4604, 0.0046, 1.54575, 0.1192, 1.01925,
+  1.9395, 0.11, 0.29605, 2.2698, 0.2315, 2.9898, 0.51655, 0.6621,
+];
+
+function expectWeightsClose(actual: readonly number[], expected: readonly number[]) {
+  expect(actual).toHaveLength(expected.length);
+  for (const [i, x] of expected.entries()) {
+    expect(Math.abs(actual[i] - x)).toBeLessThanOrEqual(1e-6);
+  }
+}
+
+describe('normalizeWeights FSRS-4.5/5 migration', () => {
+  it('migrates the go-fsrs 17-weight fixture', () => {
+    const migrated = normalizeWeights([
+      0.4, 0.6, 2.4, 5.8, 4.93, 0.94, 0.86, 0.01, 1.49, 0.14, 0.94, 2.18, 0.05, 0.34, 1.26, 0.29,
+      2.61,
+    ]);
+    expectWeightsClose(migrated, [
+      0.4, 0.6, 2.4, 5.8, 6.81, 0.44675013, 1.36, 0.01, 1.49, 0.14, 0.94, 2.18, 0.05, 0.34, 1.26,
+      0.29, 2.61, 0, 0, 0, 0.5,
+    ]);
+    // The migrated tail is exact: w[19] stays 0, not the 0.01 W_BOUNDS floor.
+    expect(migrated.slice(17)).toEqual([0, 0, 0, 0.5]);
+    expect(migrated[19]).toBe(0);
+  });
+
+  it('migrates genuine FSRS-4.5 defaults and preserves the difficulty endpoints', () => {
+    const migrated = normalizeWeights(FSRS45_DEFAULT_W);
+    expect(migrated[4]).toBeCloseTo(7.6214, 6);
+    expect(migrated[5]).toBeCloseTo(0.515102, 5);
+    expect(migrated[6]).toBeCloseTo(1.3975, 6);
+    expect(migrated.slice(17)).toEqual([0, 0, 0, 0.5]);
+    // The exponential curve passes through the linear function's endpoints (g=1, g=4).
+    expect(initDifficulty(migrated, 1)).toBeCloseTo(7.6214, 4);
+    expect(initDifficulty(migrated, 4)).toBeCloseTo(3.932, 4);
+  });
+
+  it('appends [0, 0.5] to a 19-weight vector, keeping w[19] = 0', () => {
+    expect(normalizeWeights(FSRS5_DEFAULT_W)).toEqual([...FSRS5_DEFAULT_W, 0, 0.5]);
+  });
+
+  it('passes a 21-weight vector through unchanged', () => {
+    expect(normalizeWeights(DEFAULT_W)).toEqual([...DEFAULT_W]);
+  });
+
+  it('falls back to defaults for invalid lengths', () => {
+    for (const bad of [[1, 2], new Array(18).fill(1), new Array(20).fill(1)]) {
+      expect(normalizeWeights(bad)).toEqual([...DEFAULT_W]);
+    }
+    expect(normalizeWeights(undefined)).toEqual([...DEFAULT_W]);
+    expect(normalizeWeights([])).toEqual([...DEFAULT_W]);
+  });
+
+  it('five Good reviews on a migrated FSRS-4.5 card', () => {
+    const w = normalizeWeights(FSRS45_DEFAULT_W);
+    let state = null as ReturnType<typeof nextMemoryState> | null;
+    let elapsed = 0;
+    const intervals: number[] = [];
+    for (let i = 0; i < 5; i++) {
+      state = nextMemoryState(w, state, elapsed, 3);
+      const ivl = intervalFor(w, state.stability, 0.9);
+      intervals.push(ivl);
+      elapsed = Math.round(ivl); // Anki schedules whole days.
+    }
+    expect(intervals.map((x) => Number(x.toFixed(1)))).toEqual([3.7, 13.6, 42.9, 120.9, 313.4]);
   });
 });

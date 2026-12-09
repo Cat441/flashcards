@@ -41,14 +41,48 @@ export interface MemoryState {
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(Math.max(v, lo), hi);
 
-/** Upgrades FSRS-4.5/5 parameter vectors (17/19 weights) to FSRS-6 (21). */
+/**
+ * Upgrades FSRS-4.5/5 parameter vectors (17/19 weights) to FSRS-6 (21).
+ *
+ * FSRS-4.5 initial difficulty is linear, D(g) = w[4] - (g-3)*w[5]; FSRS-5/6 is
+ * exponential, D(g) = w[4] - exp((g-1)*w[5]) + 1. The 17-weight migration transforms
+ * w[4..6] (using the OLD w[5] for both terms) so the exponential curve passes exactly
+ * through the linear function's endpoints (g=1 and g=4):
+ *   w[4]' = 2*w[5] + w[4]
+ *   w[5]' = ln(3*w[5] + 1) / 3
+ *   w[6]' = w[6] + 0.5
+ * then appends w[17..20] = [0, 0, 0, 0.5]. This is the transform agreed by ts-fsrs,
+ * go-fsrs, and fsrs-rs.
+ *
+ * The migrated w[19] is 0 by construction. The W_BOUNDS[19] floor of 0.01 applies only
+ * when short-term scheduling is enabled, so migrated vectors keep w[19] = 0 exactly
+ * instead of being clamped up to 0.01.
+ */
 export function normalizeWeights(w: readonly number[] | undefined): number[] {
   if (!w || w.length === 0) return [...DEFAULT_W];
   let out = [...w];
-  if (out.length === 17) out = [...out, 0, 0];
-  if (out.length === 19) out = [...out, 0, 0.5];
+  let migrated = false;
+  if (out.length === 17) {
+    const oldW5 = out[5];
+    out = [
+      ...out.slice(0, 4),
+      2 * oldW5 + out[4],
+      Math.log(3 * oldW5 + 1) / 3,
+      out[6] + 0.5,
+      ...out.slice(7),
+      0,
+      0,
+      0,
+      0.5,
+    ];
+    migrated = true;
+  }
+  if (out.length === 19) {
+    out = [...out, 0, 0.5];
+    migrated = true;
+  }
   if (out.length !== 21 || out.some((x) => !Number.isFinite(x))) return [...DEFAULT_W];
-  return out.map((x, i) => clamp(x, W_BOUNDS[i][0], W_BOUNDS[i][1]));
+  return out.map((x, i) => clamp(x, migrated && i === 19 ? 0 : W_BOUNDS[i][0], W_BOUNDS[i][1]));
 }
 
 export function decayFactor(w: readonly number[]) {
