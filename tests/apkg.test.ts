@@ -9,6 +9,7 @@ import {
   filteredSpecFromTerms,
   importApkg,
   isZstd,
+  parseLegacySearchTerm,
   parseMediaManifest,
   protoFloat,
   protoFloatList,
@@ -74,7 +75,7 @@ CREATE TABLE graves (usn integer, oid integer, type integer);`);
       name: 'Filtered',
       dyn: 1,
       resched: true,
-      terms: [{ search: 'deck:Parent', limit: 25, order: 6 }],
+      terms: [['deck:Parent', 25, 6]],
     },
     [FILTERED_EMPTY]: { id: FILTERED_EMPTY, name: 'Filtered Empty', dyn: 1 },
   };
@@ -391,6 +392,30 @@ describe('importer helpers', () => {
     expect(multi.notes).toEqual(['2 more search terms not carried over']);
     // A deck with no terms gathers nothing.
     expect(filteredSpecFromTerms([], true).spec).toEqual({ search: '', limit: 0, order: 'due', reschedule: true });
+  });
+
+  it('parses legacy schema-11 search terms positionally', () => {
+    // Real packages store terms as positional arrays [search, limit, order]
+    // (FilteredSearchTermSchema11 derives Serialize_tuple in
+    // rslib/src/decks/schema11.rs); the object form never occurs in the
+    // wild but is tolerated. The legacy import test above uses the array
+    // form in its fixture, so a regression to object-only access fails
+    // there too (search '' / limit 0 instead of 'deck:Parent' / 25).
+    expect(parseLegacySearchTerm(['deck:Parent', 25, 6])).toEqual({ search: 'deck:Parent', limit: 25, order: 6 });
+    expect(parseLegacySearchTerm(['is:due', 10, 1])).toEqual({ search: 'is:due', limit: 10, order: 1 });
+    // Schema-11 accepts limit as a numeric string
+    // (deserialize_number_from_string); order is coerced the same way.
+    expect(parseLegacySearchTerm(['is:due', '25', '6'])).toEqual({ search: 'is:due', limit: 25, order: 6 });
+    // Object form tolerated.
+    expect(parseLegacySearchTerm({ search: 'deck:Parent', limit: 25, order: 6 })).toEqual({
+      search: 'deck:Parent',
+      limit: 25,
+      order: 6,
+    });
+    // Missing fields fall back to an empty search, a 0 limit, and due order.
+    expect(parseLegacySearchTerm(['is:due'])).toEqual({ search: 'is:due', limit: 0, order: 6 });
+    expect(parseLegacySearchTerm([])).toEqual({ search: '', limit: 0, order: 6 });
+    expect(parseLegacySearchTerm(undefined)).toEqual({ search: '', limit: 0, order: 6 });
   });
 });
 

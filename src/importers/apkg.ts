@@ -276,10 +276,10 @@ function readLegacy(db: Database): { notetypes: AnkiNotetype[]; decks: AnkiDeck[
     let specNotes: string[] | undefined;
     if (filtered) {
       // Legacy schema-11 filtered decks (rslib/src/decks/schema11.rs):
-      // `resched` and `terms: [{search, limit, order}]`.
-      const terms = Array.isArray(d.terms)
-        ? d.terms.map((t: Json) => ({ search: String(t.search ?? ''), limit: num(t.limit, 0), order: num(t.order, 6) }))
-        : [];
+      // `resched` and `terms: [[search, limit, order], ...]`.
+      // `FilteredSearchTermSchema11` derives `Serialize_tuple`, so each
+      // term is a positional array, not an object.
+      const terms = Array.isArray(d.terms) ? d.terms.map(parseLegacySearchTerm) : [];
       const built = filteredSpecFromTerms(terms, !!d.resched);
       filteredSpec = built.spec;
       if (built.notes.length) specNotes = built.notes;
@@ -421,6 +421,40 @@ export function mapFilteredOrder(order: number, notes: string[]): FilteredOrder 
       notes.push(`order ${order} is not a known Anki filtered-deck order; using "due" instead`);
       return 'due';
   }
+}
+
+/**
+ * Coerces a JSON number or numeric string to a finite number, falling back
+ * otherwise. Schema-11 accepts `limit` as a numeric string
+ * (`deserialize_number_from_string` in rslib/src/decks/schema11.rs), so a
+ * strict number check would drop a real value; `order` is coerced the
+ * same way for symmetry.
+ */
+function numCoerce(v: unknown, fallback: number): number {
+  if (typeof v === 'number' && Number.isFinite(v)) return v;
+  if (typeof v === 'string' && v.trim() !== '') {
+    const n = Number(v);
+    if (Number.isFinite(n)) return n;
+  }
+  return fallback;
+}
+
+/**
+ * Parses one legacy schema-11 search term. Real packages store terms
+ * positionally — `[search, limit, order]` — because
+ * `FilteredSearchTermSchema11` derives `Serialize_tuple`
+ * (rslib/src/decks/schema11.rs); `pylib/anki/decks.py` `new_deck_legacy`
+ * indexes them the same way (`deck["terms"][0][0]`, `[0][2]`). The
+ * object form `{search, limit, order}` is tolerated as well, for
+ * hand-built packages. Missing fields fall back to an empty search, a
+ * 0 limit (gathers nothing), and order 6 (`due`).
+ */
+export function parseLegacySearchTerm(t: unknown): { search: string; limit: number; order: number } {
+  if (Array.isArray(t)) {
+    return { search: String(t[0] ?? ''), limit: numCoerce(t[1], 0), order: numCoerce(t[2], 6) };
+  }
+  const o = (t && typeof t === 'object' ? t : {}) as Json;
+  return { search: String(o.search ?? ''), limit: numCoerce(o.limit, 0), order: numCoerce(o.order, 6) };
 }
 
 /**
