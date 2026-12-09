@@ -160,6 +160,21 @@ export function ImportScreen() {
                 </div>
               </>
             )}
+            {result.notices.length > 0 && (
+              <>
+                <div class="group-title">Notes ({result.notices.length})</div>
+                <div class="group">
+                  {result.notices.map((n, i) => (
+                    <div class="row static" key={i}>
+                      <div class="grow">
+                        {n.label}
+                        <div class="sub">{n.reason}</div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </>
+            )}
             <button class="btn primary block" onClick={() => navigate('', true)}>
               Go to decks
             </button>

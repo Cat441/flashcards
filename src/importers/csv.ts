@@ -183,6 +183,7 @@ export function importCsv(col: Collection, text: string, opts: CsvOptions): Impo
     skipped: log.entries,
     skippedTotal: log.total,
     partial: log.partial,
+    notices: [],
   };
 }
 

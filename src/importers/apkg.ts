@@ -8,6 +8,7 @@ import { formatBytes } from '../core/storage';
 import { dayOf, dayStart } from '../core/time';
 import {
   type Card,
+  type CardTemplate,
   CardState,
   type Deck,
   type DeckConfig,
@@ -30,7 +31,7 @@ import {
   unsafeMediaNameReason,
   type ImportLimits,
 } from './limits';
-import { countRows, openDatabase, rows, type ImportResult, tableNames } from './sqljs';
+import { countRows, openDatabase, rows, type ImportNotice, type ImportResult, tableNames } from './sqljs';
 
 export type { ImportResult } from './sqljs';
 
@@ -647,6 +648,36 @@ function sameFields(a: string[], b: string[]): boolean {
   return a.length === b.length && a.every((x, i) => x === b[i]);
 }
 
+function sameTemplates(a: CardTemplate[], b: CardTemplate[]): boolean {
+  return a.length === b.length && a.every((t, i) => t.name === b[i].name && t.qfmt === b[i].qfmt && t.afmt === b[i].afmt);
+}
+
+/**
+ * Names the parts of a notetype definition that differ between the stored
+ * local notetype and an incoming one; empty when the definitions match.
+ * The incoming definition is compared as it would be stored (with the
+ * same empty-fields/templates and sort-field fallbacks the import applies
+ * below), so re-importing the same package still reuses instead of
+ * duplicating. (#28: the old rule reused the local notetype on a
+ * name+fields match — or whenever `id > 5` — silently discarding template
+ * and CSS changes.)
+ */
+function notetypeDifferences(existing: Notetype, incoming: AnkiNotetype): string[] {
+  const diffs: string[] = [];
+  const fields = incoming.fields.length ? incoming.fields : ['Front', 'Back'];
+  const templates = incoming.templates.length
+    ? incoming.templates
+    : [{ name: 'Card 1', qfmt: '{{Front}}', afmt: '{{FrontSide}}' }];
+  const sortField = incoming.sortField < incoming.fields.length ? incoming.sortField : 0;
+  if (existing.name !== incoming.name) diffs.push('name');
+  if (existing.kind !== (incoming.cloze ? 'cloze' : 'standard')) diffs.push('type');
+  if (!sameFields(existing.fields, fields)) diffs.push('fields');
+  if (!sameTemplates(existing.templates, templates)) diffs.push('templates');
+  if (existing.css !== incoming.css) diffs.push('styling');
+  if (existing.sortField !== sortField) diffs.push('sort field');
+  return diffs;
+}
+
 /**
  * Decompresses zstd data with the output size bounded. fzstd's `decompress`
  * takes an optional output buffer but assumes it is big enough and returns
@@ -788,6 +819,10 @@ export async function importApkg(
 ): Promise<ImportResult> {
   const lim: ImportLimits = { ...IMPORT_LIMITS, ...opts.limits };
   const log = new SkipLog(lim.maxSkippedReported);
+  // Non-skipped notices (a diverged note type imported as a separate type):
+  // shown in the summary, but nothing was skipped, so they never feed
+  // `partial` or `skippedTotal`.
+  const notices: ImportNotice[] = [];
   const progress = (m: string) => opts.onProgress?.(m);
 
   // Gate 1: file size, before anything is unzipped or parsed.
@@ -927,6 +962,7 @@ export async function importApkg(
       skipped: log.entries,
       skippedTotal: 0,
       partial: false,
+      notices,
     };
 
     // Latest review per card, for lastReview.
@@ -993,15 +1029,27 @@ export async function importApkg(
       }
 
       // --- notetypes ---
+      // Reuse the local notetype only when the complete definition matches
+      // (name, kind, fields, templates, CSS, sort field). When it differs,
+      // import the incoming definition as a separate notetype (new id) so
+      // its templates and styling survive, and say so in the import summary
+      // instead of silently discarding the changes (#28).
       const ntMap = new Map<number, Notetype>();
       for (const a of parsed.notetypes) {
         const existing = col.notetypes.get(a.id);
         if (existing) {
-          const same = existing.name === a.name && sameFields(existing.fields, a.fields);
-          if (same || a.id > 5) {
+          const diffs = notetypeDifferences(existing, a);
+          if (diffs.length === 0) {
             ntMap.set(a.id, existing);
             continue;
           }
+          // A diverged definition is a notice, not a skip: the note type
+          // was imported (as a separate type), so nothing was skipped and
+          // the import still completes in full.
+          notices.push({
+            label: a.name,
+            reason: `its ${diffs.join(', ')} differ from the existing note type, so it was imported as a separate note type`,
+          });
         }
         const nt: Notetype = {
           id: existing ? api.newId() : a.id,

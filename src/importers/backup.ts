@@ -135,5 +135,6 @@ export async function restoreBackup(
     skipped: log.entries,
     skippedTotal: log.total,
     partial: log.partial,
+    notices: [],
   };
 }

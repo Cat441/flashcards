@@ -74,4 +74,20 @@ export interface ImportResult {
   skippedTotal: number;
   /** True when anything was skipped: the import completed only in part. */
   partial: boolean;
+  /**
+   * Non-skipped notices for the import summary: things worth telling the
+   * user that did not skip anything (e.g. a note type imported as a
+   * separate type because its definition differed). These never set
+   * `partial` or `skippedTotal`: an import with only notices completed
+   * in full.
+   */
+  notices: ImportNotice[];
+}
+
+/** One non-skipped notice for the import summary, with the reason, in plain language. */
+export interface ImportNotice {
+  /** What the notice is about, e.g. a note type name. */
+  label: string;
+  /** Why it is worth noting, in plain language. */
+  reason: string;
 }
