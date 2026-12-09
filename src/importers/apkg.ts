@@ -152,6 +152,13 @@ export function protoFloatList(fields: ProtoField[], field: number): number[] {
       out.push(float32At(f.value as Uint8Array, 0));
     } else if (f.wire === 2) {
       const b = f.value as Uint8Array;
+      if (b.length % 4 !== 0) {
+        // A packed float field holds whole 4-byte values; a trailing
+        // partial value means the data was cut off, so fail with a clear
+        // error instead of silently dropping it (and the steps or
+        // weights after it).
+        throw new Error('Truncated protobuf data: a packed float field has a partial trailing value');
+      }
       for (let i = 0; i + 4 <= b.length; i += 4) out.push(float32At(b, i));
     }
   }
@@ -653,6 +660,23 @@ function sameTemplates(a: CardTemplate[], b: CardTemplate[]): boolean {
 }
 
 /**
+ * Compares two deck configs ignoring the bookkeeping fields that change on
+ * every write (uid, rev, schema version, mod), so a re-import of the same
+ * package compares equal while a changed definition does not.
+ */
+function sameDeckConfig(a: DeckConfig, b: DeckConfig): boolean {
+  const strip = (c: DeckConfig): Record<string, unknown> => {
+    const copy: Record<string, unknown> = { ...c };
+    delete copy.uid;
+    delete copy.rev;
+    delete copy.v;
+    delete copy.mod;
+    return copy;
+  };
+  return JSON.stringify(strip(a)) === JSON.stringify(strip(b));
+}
+
+/**
  * Names the parts of a notetype definition that differ between the stored
  * local notetype and an incoming one; empty when the definitions match.
  * The incoming definition is compared as it would be stored (with the
@@ -823,6 +847,16 @@ export async function importApkg(
   // shown in the summary, but nothing was skipped, so they never feed
   // `partial` or `skippedTotal`.
   const notices: ImportNotice[] = [];
+  // Per-item notices (broken media references, extra note fields) are
+  // capped like the skipped log, so a hostile package cannot grow the
+  // summary without bound; anything past the cap is reported as one
+  // summary line at the end. The notetype-divergence notices above are
+  // one per note type, so they are not capped.
+  let noticesOverflow = 0;
+  const addNotice = (label: string, reason: string): void => {
+    if (notices.length < lim.maxSkippedReported) notices.push({ label, reason });
+    else noticesOverflow++;
+  };
   const progress = (m: string) => opts.onProgress?.(m);
 
   // Gate 1: file size, before anything is unzipped or parsed.
@@ -972,6 +1006,9 @@ export async function importApkg(
     }
 
     progress('Importing notes and cards');
+    // Notes whose stored note type no longer matches the incoming
+    // definition, counted per note type for one notice each (below).
+    const staleNotetypeNotes = new Map<number, { name: string; count: number }>();
     col.bulk('Import', (api) => {
       const now = col.clock();
 
@@ -983,12 +1020,18 @@ export async function importApkg(
           configMap.set(aid, DEFAULT_CONFIG_ID);
           continue;
         }
+        const cfg = mapConfig(c as Json, aid, now);
         const existingSameId = col.configs.get(aid);
         if (existingSameId) {
+          // Re-import keeps the stored options: say so when the package
+          // carries different ones, instead of silently discarding the
+          // change (same rule as the note-type staleness below).
+          if (!sameDeckConfig(existingSameId, cfg)) {
+            addNotice(cfg.name, 'the deck options in this package differ from the stored options, so the stored options were kept');
+          }
           configMap.set(aid, existingSameId.id);
           continue;
         }
-        const cfg = mapConfig(c as Json, aid, now);
         api.putConfig(cfg);
         configMap.set(aid, cfg.id);
       }
@@ -999,12 +1042,15 @@ export async function importApkg(
           configMap.set(mc.id, DEFAULT_CONFIG_ID);
           continue;
         }
+        const cfg = mapModernConfig(mc, now);
         const existingSameId = col.configs.get(mc.id);
         if (existingSameId) {
+          if (!sameDeckConfig(existingSameId, cfg)) {
+            addNotice(cfg.name, 'the deck options in this package differ from the stored options, so the stored options were kept');
+          }
           configMap.set(mc.id, existingSameId.id);
           continue;
         }
-        const cfg = mapModernConfig(mc, now);
         api.putConfig(cfg);
         configMap.set(mc.id, cfg.id);
       }
@@ -1016,6 +1062,12 @@ export async function importApkg(
           updated = { ...updated, configId: cid, mod: now };
         } else if (newDeckIds.has(deck.id) && d.conf !== undefined && cid === undefined) {
           log.add('deck', d.name || `deck ${d.id}`, 'its deck options were not found in this package; using the default options');
+        }
+        // An existing deck keeps the deck options it already has, even
+        // when the package assigns different ones; say so instead of
+        // silently keeping the stale assignment.
+        if (!newDeckIds.has(deck.id) && cid !== undefined && deck.configId !== cid) {
+          addNotice(d.name || `deck ${d.id}`, 'kept its current deck options instead of the options in this package');
         }
         // A filtered deck is created with its spec; a deck that already
         // exists keeps the spec it has (re-import does not overwrite it).
@@ -1079,13 +1131,34 @@ export async function importApkg(
         }
         const fields = String(n.flds ?? '').split('\x1f');
         while (fields.length < nt.fields.length) fields.push('');
-        if (fields.length > nt.fields.length) fields.length = nt.fields.length;
+        if (fields.length > nt.fields.length) {
+          // Extra fields have no home in the note type: dropping them
+          // silently would lose data, so say so in the summary.
+          const extra = fields.length - nt.fields.length;
+          addNotice(
+            `note ${n.id}`,
+            `had ${fields.length} fields but its note type "${nt.name}" has ${nt.fields.length}; ${extra} extra field${extra === 1 ? '' : 's'} dropped`,
+          );
+          fields.length = nt.fields.length;
+        }
         const tags = String(n.tags ?? '')
           .trim()
           .split(/\s+/)
           .filter(Boolean);
         const existing = col.noteByGuid(n.guid);
         if (existing) {
+          // Re-import updates only the fields, tags and mod: the note
+          // keeps its existing note type even when the package carries a
+          // different definition for it. Switching the note type here
+          // could strand its cards (their ordinals belong to the old
+          // templates), so the old type is kept deliberately — but the
+          // staleness is reported, not hidden. Delete the note and
+          // re-import to adopt the package's definition.
+          if (existing.notetypeId !== nt.id) {
+            const entry = staleNotetypeNotes.get(nt.id) ?? { name: nt.name, count: 0 };
+            entry.count++;
+            staleNotetypeNotes.set(nt.id, entry);
+          }
           api.putNote({ ...existing, fields, tags, mod: now });
           updatedNotes.set(n.id, existing);
           result.notesUpdated++;
@@ -1243,9 +1316,25 @@ export async function importApkg(
       }
     });
 
+    for (const { name, count } of staleNotetypeNotes.values()) {
+      addNotice(
+        name,
+        `${count} re-imported note${count === 1 ? '' : 's'} kept ${count === 1 ? 'its' : 'their'} existing note type instead of switching to the updated definition in this package`,
+      );
+    }
+
     // --- media ---
     progress('Importing media');
-    result.media = await importMedia(col, files, mediaEntries, progress, lim, log);
+    const mediaResult = await importMedia(col, files, mediaEntries, progress, lim, log);
+    result.media = mediaResult.count;
+    checkBrokenMediaRefs(col, noteRows, mediaEntries, mediaResult.imported, addNotice);
+
+    if (noticesOverflow > 0) {
+      notices.push({
+        label: 'More notes',
+        reason: `…and ${noticesOverflow} more notice${noticesOverflow === 1 ? '' : 's'} not listed`,
+      });
+    }
 
     progress('Saving');
     await col.flush();
@@ -1286,6 +1375,51 @@ function parseMediaEntries(
   return { names, modern };
 }
 
+/**
+ * Warns for media references in imported note fields that point at files
+ * the package did not supply (or that were skipped during import): those
+ * images and sounds render as nothing, with no warning, today. Only the
+ * referenced names are checked — no extra I/O. Notes the package skipped
+ * (unknown note type) are not scanned: their loss is already reported.
+ */
+function checkBrokenMediaRefs(
+  col: Collection,
+  noteRows: NoteRow[],
+  manifest: { names: Map<string, string> },
+  imported: Set<string>,
+  addNotice: (label: string, reason: string) => void,
+): void {
+  const manifestNames = new Set(manifest.names.values());
+  const seen = new Set<string>();
+  for (const n of noteRows) {
+    const stored = col.noteByGuid(n.guid);
+    if (!stored) continue;
+    const fieldNames = col.notetypes.get(stored.notetypeId)?.fields ?? [];
+    stored.fields.forEach((value, i) => {
+      const fieldName = fieldNames[i] ?? `field ${i + 1}`;
+      const refs: string[] = [];
+      for (const m of value.matchAll(/<(?:img|audio|source|video)\b[^>]*?\ssrc\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/gi)) {
+        refs.push(m[1] ?? m[2] ?? m[3]);
+      }
+      for (const m of value.matchAll(/\[sound:([^\]]+)\]/g)) refs.push(m[1]);
+      for (const ref of refs) {
+        const name = ref.trim();
+        if (!name || /^(?:https?:|data:|blob:)/i.test(name)) continue;
+        if (imported.has(name)) continue;
+        const key = `${n.id}|${i}|${name}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        addNotice(
+          `note ${n.id} (${fieldName})`,
+          manifestNames.has(name)
+            ? `refers to media "${name}", which was listed in this package but was not imported (see Skipped above)`
+            : `refers to media "${name}", which is not in this package`,
+        );
+      }
+    });
+  }
+}
+
 async function importMedia(
   col: Collection,
   files: Record<string, Uint8Array>,
@@ -1293,9 +1427,10 @@ async function importMedia(
   progress: (m: string) => void,
   lim: ImportLimits,
   log: SkipLog,
-): Promise<number> {
+): Promise<{ count: number; imported: Set<string> }> {
   const { names, modern } = manifest;
   let count = 0;
+  const imported = new Set<string>();
   let totalBytes = 0;
   const total = names.size;
   for (const [entry, name] of names) {
@@ -1337,8 +1472,9 @@ async function importMedia(
     }
     totalBytes += content.length;
     await col.putMedia(name, new Blob([content as BlobPart], { type: mime }));
+    imported.add(name);
     count++;
     if (count % 200 === 0) progress(`Importing media (${count}/${total})`);
   }
-  return count;
+  return { count, imported };
 }
