@@ -161,6 +161,84 @@ async function freshCol() {
   return col;
 }
 
+const COLLISION_DECK = 3333333333399;
+
+/** Seeds the collection with the Basic Test note type as buildApkg defines it. */
+function seedBasicNotetype(col: Collection) {
+  col.bulk('seed', (api) =>
+    api.putNotetype({
+      id: BASIC_ID,
+      uid: 'test-notetype-basic',
+      rev: 1,
+      v: 1,
+      name: 'Basic Test',
+      kind: 'standard',
+      fields: ['Front', 'Back'],
+      templates: [{ name: 'Card 1', qfmt: '{{Front}}', afmt: '{{FrontSide}}<hr id=answer>{{Back}}' }],
+      css: '.card { color: red; }',
+      sortField: 0,
+      mod: 0,
+    }),
+  );
+}
+
+/**
+ * Minimal legacy package holding one Basic Test note type (id BASIC_ID),
+ * one note and one card. Overrides change only the note-type definition,
+ * so the collision rule is exercised in isolation.
+ */
+async function buildNotetypeApkg(
+  opts: { qfmt?: string; afmt?: string; css?: string; fields?: string[]; sortf?: number } = {},
+): Promise<Uint8Array> {
+  const SQL = await getSql();
+  const db = new SQL.Database();
+  db.run(`CREATE TABLE col (id integer primary key, crt integer, mod integer, scm integer, ver integer, dty integer, usn integer, ls integer, conf text, models text, decks text, dconf text, tags text);
+CREATE TABLE notes (id integer primary key, guid text, mid integer, mod integer, usn integer, tags text, flds text, sfld integer, csum integer, flags integer, data text);
+CREATE TABLE cards (id integer primary key, nid integer, did integer, ord integer, mod integer, usn integer, type integer, queue integer, due integer, ivl integer, factor integer, reps integer, lapses integer, left integer, odue integer, odid integer, flags integer, data text);
+CREATE TABLE revlog (id integer primary key, cid integer, usn integer, ease integer, ivl integer, lastIvl integer, factor integer, time integer, type integer);
+CREATE TABLE graves (usn integer, oid integer, type integer);`);
+
+  const fields = opts.fields ?? ['Front', 'Back'];
+  const models = {
+    [BASIC_ID]: {
+      id: BASIC_ID,
+      name: 'Basic Test',
+      type: 0,
+      flds: fields.map((name, ord) => ({ name, ord })),
+      tmpls: [
+        {
+          name: 'Card 1',
+          ord: 0,
+          qfmt: opts.qfmt ?? '{{Front}}',
+          afmt: opts.afmt ?? '{{FrontSide}}<hr id=answer>{{Back}}',
+        },
+      ],
+      css: opts.css ?? '.card { color: red; }',
+      sortf: opts.sortf ?? 0,
+    },
+  };
+  const decks = {
+    '1': { id: 1, name: 'Default', conf: 1, dyn: 0 },
+    [COLLISION_DECK]: { id: COLLISION_DECK, name: 'Collision', conf: 1, dyn: 0 },
+  };
+  const dconf = { '1': { id: 1, name: 'Default' } };
+  db.run('INSERT INTO col VALUES (1, ?, 0, 0, 11, 0, 0, 0, "{}", ?, ?, ?, "{}")', [
+    CRT,
+    JSON.stringify(models),
+    JSON.stringify(decks),
+    JSON.stringify(dconf),
+  ]);
+  db.run('INSERT INTO notes VALUES (?, ?, ?, 1700000000, 0, ?, ?, 0, 0, 0, "")', [
+    1700000000101, 'g-collision', BASIC_ID, '', 'Q collision\x1fA collision',
+  ]);
+  db.run('INSERT INTO cards VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', [
+    1800000000101, 1700000000101, COLLISION_DECK, 0, 1700000000, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, '',
+  ]);
+  const dbBytes = db.export();
+  db.close();
+  return zipSync({ 'collection.anki2': dbBytes });
+}
+
 describe('importApkg (legacy schema)', () => {
   it('imports decks, notes, cards, revlog and media', async () => {
     const col = await freshCol();
@@ -308,6 +386,88 @@ describe('importApkg (legacy schema)', () => {
   it('rejects packages without a collection', async () => {
     const col = await freshCol();
     await expect(importApkg(col, zipSync({ foo: new Uint8Array([1]) }))).rejects.toThrow();
+  });
+});
+
+describe('importApkg notetype collision (#28)', () => {
+  it('imports a new note type when only the template differs', async () => {
+    const col = await freshCol();
+    seedBasicNotetype(col);
+    const res = await importApkg(col, await buildNotetypeApkg({ qfmt: '{{Front}}<br>{{Back}}' }));
+
+    expect(res.notesAdded).toBe(1);
+    expect(res.cards).toBe(1);
+    // Same id, name and fields, but a second note type: the changed
+    // template survives instead of being discarded for the local one.
+    const nts = [...col.notetypes.values()].filter((nt) => nt.name === 'Basic Test');
+    expect(nts.length).toBe(2);
+    const imported = nts.find((nt) => nt.id !== BASIC_ID)!;
+    expect(imported.templates[0].qfmt).toBe('{{Front}}<br>{{Back}}');
+    expect(imported.css).toBe('.card { color: red; }');
+    // The imported note's card uses the new definition, not the old one.
+    expect(col.notes.get(1700000000101)!.notetypeId).toBe(imported.id);
+    // ... and the existing note type is untouched.
+    expect(col.notetypes.get(BASIC_ID)!.templates[0].qfmt).toBe('{{Front}}');
+    // The divergence is visible in the import summary (via the skipped-items
+    // list, which is the import summary's only channel for such notes).
+    expect(res.partial).toBe(true);
+    const entry = res.skipped.find((s) => s.kind === 'notetype' && s.label === 'Basic Test');
+    expect(entry?.reason).toMatch(/templates/);
+  });
+
+  it('imports a new note type when only the CSS differs', async () => {
+    const col = await freshCol();
+    seedBasicNotetype(col);
+    const res = await importApkg(col, await buildNotetypeApkg({ css: '.card { color: blue; }' }));
+
+    const nts = [...col.notetypes.values()].filter((nt) => nt.name === 'Basic Test');
+    expect(nts.length).toBe(2);
+    const imported = nts.find((nt) => nt.id !== BASIC_ID)!;
+    expect(imported.css).toBe('.card { color: blue; }');
+    expect(imported.templates[0].qfmt).toBe('{{Front}}');
+    expect(col.notes.get(1700000000101)!.notetypeId).toBe(imported.id);
+    expect(col.notetypes.get(BASIC_ID)!.css).toBe('.card { color: red; }');
+    const entry = res.skipped.find((s) => s.kind === 'notetype' && s.label === 'Basic Test');
+    expect(entry?.reason).toMatch(/styling/);
+  });
+
+  it('imports a new note type when only the fields differ', async () => {
+    const col = await freshCol();
+    seedBasicNotetype(col);
+    const res = await importApkg(col, await buildNotetypeApkg({ fields: ['Front', 'Back', 'Extra'] }));
+
+    const nts = [...col.notetypes.values()].filter((nt) => nt.name === 'Basic Test');
+    expect(nts.length).toBe(2);
+    const imported = nts.find((nt) => nt.id !== BASIC_ID)!;
+    expect(imported.fields).toEqual(['Front', 'Back', 'Extra']);
+    expect(col.notes.get(1700000000101)!.notetypeId).toBe(imported.id);
+    const entry = res.skipped.find((s) => s.kind === 'notetype' && s.label === 'Basic Test');
+    expect(entry?.reason).toMatch(/fields/);
+  });
+
+  it('reuses the note type when the definition is identical', async () => {
+    const col = await freshCol();
+    seedBasicNotetype(col);
+    const res = await importApkg(col, await buildNotetypeApkg());
+
+    expect([...col.notetypes.values()].filter((nt) => nt.name === 'Basic Test').length).toBe(1);
+    expect(col.notes.get(1700000000101)!.notetypeId).toBe(BASIC_ID);
+    expect(col.notetypes.get(BASIC_ID)!.templates[0].qfmt).toBe('{{Front}}');
+    expect(res.skipped).toEqual([]);
+    expect(res.partial).toBe(false);
+  });
+
+  it('does not duplicate the note type on re-import', async () => {
+    const col = await freshCol();
+    seedBasicNotetype(col);
+    const apkg = await buildNotetypeApkg();
+    await importApkg(col, apkg);
+    const res = await importApkg(col, apkg);
+
+    expect(res).toMatchObject({ notesAdded: 0, notesUpdated: 1, cards: 0 });
+    expect([...col.notetypes.values()].filter((nt) => nt.name === 'Basic Test').length).toBe(1);
+    expect(col.notes.size).toBe(1);
+    expect(col.cards.size).toBe(1);
   });
 });
 
