@@ -1,5 +1,6 @@
 import DOMPurify from 'dompurify';
 import { useEffect, useRef } from 'preact/hooks';
+import { sanitizeCss } from './cardCss';
 import { col, isDark } from './state';
 
 const BASE_CSS = `
@@ -51,9 +52,22 @@ export function CardView(props: { html: string; css: string; className?: string;
     if (!el) return;
     const root = el.shadowRoot ?? el.attachShadow({ mode: 'open' });
     const dark = isDark();
-    root.innerHTML = `<style>${BASE_CSS}\n${props.css}\n${dark ? OVERRIDES_DARK : OVERRIDES_LIGHT}</style><div class="card ${
-      dark ? 'nightMode night_mode' : ''
-    } ${props.className ?? ''}">${sanitize(props.html)}</div>`;
+    // Build the shadow DOM with DOM APIs, never innerHTML, for the style
+    // element: note-type CSS is untrusted (imported .apkg decks, the
+    // user-editable CSS field), and interpolating it into an innerHTML
+    // template let a `</style>` sequence break out into HTML that never
+    // passed through sanitize() (stored XSS). A text node cannot close the
+    // <style> element; sanitizeCss() is a second layer that neutralises
+    // `</style` sequences in the CSS string itself. The card HTML path
+    // below is unchanged: it still goes through sanitize().
+    root.replaceChildren();
+    const style = document.createElement('style');
+    style.textContent = `${BASE_CSS}\n${sanitizeCss(props.css)}\n${dark ? OVERRIDES_DARK : OVERRIDES_LIGHT}`;
+    root.appendChild(style);
+    const card = document.createElement('div');
+    card.className = `card ${dark ? 'nightMode night_mode' : ''} ${props.className ?? ''}`;
+    card.innerHTML = sanitize(props.html);
+    root.appendChild(card);
     root.querySelectorAll('a[href]').forEach((a) => {
       a.setAttribute('target', '_blank');
       a.setAttribute('rel', 'noopener noreferrer');
