@@ -495,7 +495,7 @@ const filteredTerm = (search: string, limit: number, order: number) => [
 const filteredKind = (filteredFields: number[] = []) => new Uint8Array(pfieldBytes(2, filteredFields));
 const FILTERED_MODERN = 3333333333341;
 const FILTERED_ODD = 3333333333342;
-const FILTERED_EMPTY = 3333333333343;
+const MODERN_FILTERED_EMPTY = 3333333333343;
 
 async function buildModernApkg(opts: { deckConfigTable?: boolean } = {}): Promise<Uint8Array> {
   const SQL = await getSql();
@@ -567,7 +567,7 @@ CREATE TABLE graves (usn integer, oid integer, type integer);`);
       ...pfieldBytes(2, filteredTerm('tag:x', 5, 1)),
     ]),
   ]);
-  db.run('INSERT INTO decks VALUES (?, ?, 0, 0, ?, ?)', [FILTERED_EMPTY, 'Filtered Empty', empty, filteredKind()]);
+  db.run('INSERT INTO decks VALUES (?, ?, 0, 0, ?, ?)', [MODERN_FILTERED_EMPTY, 'Filtered Empty', empty, filteredKind()]);
 
   db.run('INSERT INTO notes VALUES (?, ?, ?, 1700000000, 0, ?, ?, 0, 0, 0, "")', [
     1700000000001, 'g-mod-new', BASIC_ID, '', 'Q modern\x1fA modern',
