@@ -4,7 +4,9 @@ import type { Collection } from '../core/collection';
 import { CardState, SCHEMA_VERSION, newUuid } from '../core/types';
 import { NT_BASIC_EXTRA, NT_CLOZE_TEXT } from '../core/notetypes';
 import { cardOrdinals, textToHtml } from '../core/template';
-import { openDatabase, rows, tableNames, type ImportResult } from './sqljs';
+import { formatBytes } from '../core/storage';
+import { IMPORT_LIMITS, ImportLimitError, type ImportLimits } from './limits';
+import { countRows, openDatabase, rows, tableNames, type ImportResult } from './sqljs';
 import type { Database } from 'sql.js';
 
 export interface CardStoreRow {
@@ -26,10 +28,26 @@ export function isCardStoreDb(db: Database): boolean {
   return t.has('cards') && t.has('decks') && !t.has('col');
 }
 
-export async function importCardStore(col: Collection, data: Uint8Array): Promise<ImportResult> {
+export async function importCardStore(
+  col: Collection,
+  data: Uint8Array,
+  limits: Partial<ImportLimits> = {},
+): Promise<ImportResult> {
+  const lim: ImportLimits = { ...IMPORT_LIMITS, ...limits };
+  if (data.length > lim.maxDbBytes) {
+    throw new ImportLimitError(
+      `This database file is ${formatBytes(data.length)}, over the ${formatBytes(lim.maxDbBytes)} limit.`,
+    );
+  }
   const db = await openDatabase(data);
   try {
     if (!isCardStoreDb(db)) throw new Error('Not a card store database (expected decks and cards tables)');
+    const cardCount = countRows(db, 'cards');
+    if (cardCount > lim.maxNotes) {
+      throw new ImportLimitError(
+        `This database has ${cardCount.toLocaleString()} cards, over the ${lim.maxNotes.toLocaleString()}-card limit.`,
+      );
+    }
     const hasSources = tableNames(db).has('sources');
     const sql = hasSources
       ? `SELECT c.guid, d.name AS deck, c.card_type, c.front, c.back, c.extra, c.tags, s.title AS lesson, s.url
@@ -134,5 +152,8 @@ export function importRows(col: Collection, list: CardStoreRow[], opts: { determ
     decks: deckNames.length,
     revlog: 0,
     media: 0,
+    skipped: [],
+    skippedTotal: 0,
+    partial: false,
   };
 }
