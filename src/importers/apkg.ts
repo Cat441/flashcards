@@ -1,5 +1,5 @@
 import { unzipSync } from 'fflate';
-import { decompress } from 'fzstd';
+import { Decompress, decompress } from 'fzstd';
 import type { Database } from 'sql.js';
 import type { Collection } from '../core/collection';
 import { DEFAULT_CONFIG_ID, DEFAULT_DECK_ID } from '../core/collection';
@@ -360,20 +360,133 @@ function sameFields(a: string[], b: string[]): boolean {
 }
 
 /**
- * Decompresses zstd data into a bounded buffer, so a hostile file cannot
- * expand without limit before the size cap is checked. When the output does
- * not fit the buffer the call fails, which is reported as corrupt-or-oversize
- * data rather than as a silent truncation.
+ * Decompresses zstd data with the output size bounded. fzstd's `decompress`
+ * takes an optional output buffer but assumes it is big enough and returns
+ * the whole buffer, so the cap cannot be enforced through it: instead the
+ * frame header's declared content size is read first (Anki's zstd blobs
+ * always declare it) and the data is only decompressed when it fits. A
+ * frame that declares no size is decoded through the streaming API with a
+ * running total, so it is stopped as soon as it exceeds the cap.
  */
 function decompressBounded(bytes: Uint8Array, maxBytes: number, label: string): Uint8Array {
-  let out: Uint8Array;
-  try {
-    out = decompress(bytes, new Uint8Array(maxBytes + 1));
-  } catch {
-    throw new Error(`${label} could not be decompressed (corrupt compressed data, or larger than the ${formatBytes(maxBytes)} limit)`);
+  const declared = zstdDeclaredSize(bytes);
+  if (declared !== null) {
+    if (declared > maxBytes) {
+      throw new ImportLimitError(`${label} expands to over ${formatBytes(maxBytes)}; the import was stopped`);
+    }
+    let out: Uint8Array;
+    try {
+      out = decompress(bytes);
+    } catch {
+      throw new Error(`${label} could not be decompressed (corrupt compressed data)`);
+    }
+    // A lying header can still produce more than declared; check the real size.
+    if (out.length > maxBytes) {
+      throw new ImportLimitError(`${label} expands to over ${formatBytes(maxBytes)}; the import was stopped`);
+    }
+    return out;
   }
-  if (out.length > maxBytes) {
-    throw new ImportLimitError(`${label} expands to over ${formatBytes(maxBytes)}; the import was stopped`);
+  return decompressStreamCapped(bytes, maxBytes, label);
+}
+
+/**
+ * Total declared decompressed size of all zstd frames in `bytes`, or null
+ * when any frame does not declare its size (streaming frames), is
+ * truncated, or is not a zstd frame at all. Walks frame headers and block
+ * headers only; nothing is decompressed. Returns a number above any cap
+ * (Number.MAX_SAFE_INTEGER) when a declared size is astronomically large.
+ */
+function zstdDeclaredSize(bytes: Uint8Array): number | null {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let pos = 0;
+  let total = 0;
+  while (pos < bytes.length) {
+    if (pos + 4 > bytes.length) return null;
+    const magic = view.getUint32(pos, true);
+    if (magic >= 0x184d2a50 && magic <= 0x184d2a5f) {
+      // Skippable frame: 4-byte size follows the magic.
+      if (pos + 8 > bytes.length) return null;
+      pos += 8 + view.getUint32(pos + 4, true);
+      continue;
+    }
+    if (magic !== 0xfd2fb528) return null;
+    if (pos + 5 > bytes.length) return null;
+    const fhd = bytes[pos + 4];
+    if (fhd & 0x08) return null; // reserved bit set: not a valid frame
+    const fcsFlag = fhd >> 6;
+    const singleSegment = (fhd & 0x20) !== 0;
+    const checksum = (fhd & 0x04) !== 0;
+    const dictFlag = fhd & 0x03;
+    let p = pos + 5;
+    if (!singleSegment) p += 1; // window descriptor
+    p += [0, 1, 2, 4][dictFlag]; // dictionary id
+    let fcs: number | null;
+    if (fcsFlag === 0) {
+      if (!singleSegment) return null;
+      if (p + 1 > bytes.length) return null;
+      fcs = bytes[p];
+      p += 1;
+    } else if (fcsFlag === 1) {
+      if (p + 2 > bytes.length) return null;
+      fcs = view.getUint16(p, true) + 256;
+      p += 2;
+    } else if (fcsFlag === 2) {
+      if (p + 4 > bytes.length) return null;
+      fcs = view.getUint32(p, true);
+      p += 4;
+    } else {
+      if (p + 8 > bytes.length) return null;
+      // Any size with a nonzero high word is over 4 GB, past every cap.
+      fcs = view.getUint32(p + 4, true) > 0 ? Number.MAX_SAFE_INTEGER : view.getUint32(p, true);
+      p += 8;
+    }
+    // Walk the blocks to the end of this frame (wire sizes are in the headers).
+    for (;;) {
+      if (p + 3 > bytes.length) return null;
+      const header = bytes[p] | (bytes[p + 1] << 8) | (bytes[p + 2] << 16);
+      const last = header & 1;
+      const type = (header >> 1) & 3;
+      const size = header >> 3;
+      if (type === 3) return null;
+      p += 3 + (type === 1 ? 1 : size); // RLE blocks store one byte on the wire
+      if (p > bytes.length) return null;
+      if (last) break;
+    }
+    if (checksum) p += 4;
+    if (p > bytes.length) return null;
+    total += fcs;
+    if (total > Number.MAX_SAFE_INTEGER / 2) return Number.MAX_SAFE_INTEGER;
+    pos = p;
+  }
+  return total;
+}
+
+/** Streaming decompression that stops as soon as the output passes the cap. */
+function decompressStreamCapped(bytes: Uint8Array, maxBytes: number, label: string): Uint8Array {
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  let overCap = false;
+  const stream = new Decompress((chunk) => {
+    total += chunk.length;
+    if (total > maxBytes) {
+      overCap = true;
+      throw new ImportLimitError(`${label} expands to over ${formatBytes(maxBytes)}; the import was stopped`);
+    }
+    chunks.push(chunk);
+  });
+  try {
+    stream.push(bytes, true);
+  } catch (e) {
+    if (e instanceof ImportLimitError) throw e;
+    if (overCap) throw new ImportLimitError(`${label} expands to over ${formatBytes(maxBytes)}; the import was stopped`);
+    throw new Error(`${label} could not be decompressed (corrupt compressed data)`);
+  }
+  if (overCap) throw new ImportLimitError(`${label} expands to over ${formatBytes(maxBytes)}; the import was stopped`);
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (const c of chunks) {
+    out.set(c, off);
+    off += c.length;
   }
   return out;
 }
