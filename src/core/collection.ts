@@ -166,7 +166,11 @@ export class Collection {
     for (const d of all.decks as Deck[]) this.decks.set(d.id, d);
     for (const c of all.configs as DeckConfig[]) this.configs.set(c.id, c);
     for (const r of all.revlog as Revlog[]) this.revlog.set(r.id, r);
-    for (const e of all.events as ReviewEvent[]) this.events.set(e.eventId, e);
+    for (const rawEvent of all.events as ReviewEvent[]) {
+      const event = this.migrateReviewEvent(rawEvent);
+      this.events.set(event.eventId, event);
+      if (event.v !== rawEvent.v) this.queuePut('events', event.eventId, event);
+    }
     this.reseedLastId();
     this.migrateIdentity();
     const meta = all.meta as { key: string; value: unknown }[];
@@ -369,7 +373,27 @@ export class Collection {
    * bumping it (a fresh local mutation); a caller restoring an older snapshot
    * (undo) or applying a remote record keeps the rev it carries.
    */
-  private putEvent(event: ReviewEvent) {
+  private migrateReviewEvent(event: ReviewEvent): ReviewEvent {
+    if (event.v === 2) return event;
+    if (event.kind === 'review' && event.sched) {
+      const { revlogs = [], ...sched } = event.sched;
+      const baseMemoryState =
+        sched.scheduler === 'fsrs' && event.baseState.state !== CardState.New
+          ? currentMemory(
+              event.baseState,
+              normalizeWeights(sched.conf.fsrsParams),
+              sched.conf.historicalRetention ?? 0.9,
+              revlogs,
+              sched,
+            )
+          : null;
+      return { ...event, v: 2, sched: { ...sched, baseMemoryState } };
+    }
+    return { ...event, v: 2 };
+  }
+
+  private putEvent(rawEvent: ReviewEvent) {
+    const event = this.migrateReviewEvent(rawEvent);
     this.record('events', event.eventId);
     this.events.set(event.eventId, event);
     this.queuePut('events', event.eventId, event);
@@ -1346,7 +1370,7 @@ export class Collection {
           throw new Error('Review event is missing stable deck or device identity');
         }
         this.putEvent({
-          v: 1,
+          v: 2,
           eventId,
           kind: 'review',
           cardUid: card.uid,
@@ -1476,7 +1500,7 @@ export class Collection {
       this.queuePut('meta', 'deviceSequence', { key: 'deviceSequence', value: this.deviceSequence });
     }
     this.putEvent({
-      v: 1,
+      v: 2,
       eventId,
       kind: 'manual',
       cardUid: baseState.uid,
