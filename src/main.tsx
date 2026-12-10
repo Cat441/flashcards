@@ -20,6 +20,9 @@ async function start() {
   // but the user must hear about it: surface it here instead of letting it
   // fail silently or as an unhandled rejection.
   col.onFlushError((err) => {
+    // Keep the toast concise, but retain the underlying IndexedDB exception
+    // in the browser console so storage failures can be diagnosed accurately.
+    console.error('[Flashcards] IndexedDB flush failed; changes remain queued for retry.', err);
     toast(flushErrorMessage(err), { label: 'Settings', run: () => navigate('settings') });
   });
   // Flush pending writes when the page is hidden (e.g. app switched on iOS).
