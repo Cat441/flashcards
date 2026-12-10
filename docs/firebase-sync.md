@@ -2,8 +2,11 @@
 
 IndexedDB stays the local source of truth with a durable outbox; Firestore
 is transport only. There is no `FirestorePersistence` implementation.
-Companion spec: `FIREBASE_SYNC_DESIGN.md` rev 2 in `~/workspace/anki-audit`
-(§§1-11, §13, §14); test plan: `SYNC_TEST_PLAN.md` in the same folder.
+Companion spec: `FIREBASE_SYNC_DESIGN.md` rev 2 (§§1-11, §13, §14) and test
+plan `SYNC_TEST_PLAN.md` are the design-time documents behind this
+transport; they are not committed to this repo. This file summarises the
+implemented behaviour, and `tests/firestore-sync.test.ts` is the
+executable form of the test plan.
 
 > **Real-Firestore verification is pending: no Firebase project exists for
 > this app yet.** The only Firebase project on record is the RSS Reader's
@@ -73,7 +76,14 @@ Document ids are deterministic: the event id / entity uid. Writes use
    write is skipped (the log is authoritative). Once a day the stored
    counter is read back and repaired if it disagrees with the log.
 6. **Gap sweep**: the per-device completeness vector records missing
-   `deviceSequence` values; the sweep fetches them by device. A gap older
+   `deviceSequence` values; the sweep fetches them by device with the
+   `(deviceId, deviceSequence)` composite index (`firestore.indexes.json`
+   at the repo root — deploy it with
+   `firebase deploy --only firestore:indexes` before the gap fill works
+   on a real project; without the index the query fails with
+   `failed-precondition` instead of silently returning a partial
+   sample), paging the device's log 500 docs at a time in sequence order
+   until every wanted sequence is found. A gap older
    than 7 days is declared lost and replay proceeds without it. Cards
    whose derived state may be affected are flagged `syncPending` until
    the gap fills or is declared lost.

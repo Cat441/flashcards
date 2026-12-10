@@ -138,7 +138,7 @@ function SyncGroup() {
           </Row>
         )}
       </div>
-      <p class="group-footer">Reviews, scheduling, flags, deck options and settings sync to your account. Card content comes from the server database.</p>
+      <p class="group-footer">Reviews, scheduling, flags, deck options and settings sync to your account.{syncClient.kind === 'worker' ? ' Card content comes from the server database.' : ' Card content syncs through Firestore.'}</p>
     </>
   );
 }

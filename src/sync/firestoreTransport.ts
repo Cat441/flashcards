@@ -122,9 +122,29 @@ function stripReceivedAt(data: Record<string, unknown>): Record<string, unknown>
   return rest;
 }
 
+/** Canonical deep equality: object key order is not part of payload equality. */
+function canonicalEqual(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    return (
+      Array.isArray(a) &&
+      Array.isArray(b) &&
+      a.length === b.length &&
+      a.every((value, i) => canonicalEqual(value, b[i]))
+    );
+  }
+  const aRecord = a as Record<string, unknown>;
+  const bRecord = b as Record<string, unknown>;
+  const aKeys = Object.keys(aRecord).sort();
+  const bKeys = Object.keys(bRecord).sort();
+  if (aKeys.length !== bKeys.length) return false;
+  return aKeys.every((key, i) => key === bKeys[i] && canonicalEqual(aRecord[key], bRecord[key]));
+}
+
 /** Payload equality ignoring the server-set receivedAt (§3 pre-check). */
 export function wirePayloadEquals(serverData: Record<string, unknown>, wire: Record<string, unknown>): boolean {
-  return JSON.stringify(stripReceivedAt(serverData)) === JSON.stringify(wire);
+  return canonicalEqual(stripReceivedAt(serverData), wire);
 }
 
 export interface FirestoreSyncClientOptions {
@@ -337,6 +357,14 @@ export class FirestoreSyncClient implements SyncClientLike {
             console.warn(`[Firestore sync] Event ${event.eventId} quarantined: server payload differs from outbox payload.`);
           }
         }
+        // Events the pre-check confirmed on the server are acked before
+        // the retry write: a failed retry must not leave confirmed events
+        // pending (§4).
+        if (acked.length) {
+          this.col.markEventsAcked(acked.map((event) => event.eventId));
+          await this.col.flush();
+          acked = [];
+        }
         if (retry.length) {
           await backend.writeEvents(retry.map((event) => ({ id: event.eventId, data: eventToWire(event) })));
           acked.push(...retry);
@@ -387,7 +415,11 @@ export class FirestoreSyncClient implements SyncClientLike {
           continue;
         }
         if (entry.data === null) {
-          const uid = this.col.takeDeletedUid(store, entry.id);
+          // Peek, do not take: the stash is consumed (dropDeletedUid,
+          // below) only after the tombstone write lands. A failed write
+          // leaves the uid stashed, so the retry re-addresses the same
+          // deletion instead of dropping it as unaddressable.
+          const uid = this.col.peekDeletedUid(store, entry.id);
           if (uid) {
             deletes.push(uid);
             tombstones.push({
@@ -495,12 +527,13 @@ export class FirestoreSyncClient implements SyncClientLike {
       await this.applyPage(name, page);
       await this.col.flush();
       // Cursor advances only after the page is applied AND flushed (§9).
+      // A null receivedAt on the last doc leaves no cursor to advance to:
+      // break out instead of re-fetching the same page forever.
       const last = page[page.length - 1];
-      if (last.receivedAtMs !== null) {
-        cursor = { receivedAtMs: last.receivedAtMs, id: last.id };
-        this.state.cursors[name] = cursor;
-        this.saveState();
-      }
+      if (last.receivedAtMs === null) break;
+      cursor = { receivedAtMs: last.receivedAtMs, id: last.id };
+      this.state.cursors[name] = cursor;
+      this.saveState();
       if (name === 'tombstones') await this.compactTombstones(backend, page);
       if (page.length < PULL_PAGE_SIZE) break;
     }

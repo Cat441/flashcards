@@ -923,15 +923,15 @@ export class Collection {
     this.scheduleFlush();
   }
 
-  /** The uid stashed when a row was deleted, consumed by the tombstone push. */
-  takeDeletedUid(store: string, id: string | number): string | undefined {
-    const key = `${store}:${id}`;
-    const uid = this.deletedUids.get(key);
-    if (uid !== undefined) {
-      this.deletedUids.delete(key);
-      this.queuePut('meta', 'deletedUids', { key: 'deletedUids', value: [...this.deletedUids] });
-    }
-    return uid;
+  /**
+   * Reads the uid stashed when a row was deleted, without consuming it.
+   * The tombstone push peeks during batch assembly and consumes the stash
+   * (dropDeletedUid) only after the tombstone write lands: a failed write
+   * must leave the stash intact for the retry, or the deletion is
+   * silently lost (§7).
+   */
+  peekDeletedUid(store: string, id: string | number): string | undefined {
+    return this.deletedUids.get(`${store}:${id}`);
   }
 
   dropDeletedUid(store: string, id: string | number) {
@@ -1005,7 +1005,7 @@ export class Collection {
    * Applies one pulled Firestore record doc (design §11-lite for v1).
    * Ordering is by (rev, updatedBy), never by wall clock: a doc is applied
    * when no local row exists, when its rev is newer, or on an equal rev
-   * when its writer sorts after this device. A local row with an unpushed
+   * when its writer sorts after the local row's last writer. A local row with an unpushed
    * journal entry is never overwritten — the local edit wins until pushed.
    * Cards are special: the event log is authoritative for live cards, so a
    * card doc only materialises a missing row (fresh device) and is skipped
@@ -1035,7 +1035,12 @@ export class Collection {
     if (local) {
       const incomingBy = typeof data.updatedBy === 'string' ? data.updatedBy : '';
       if (incomingRev < local.rev) return false;
-      if (incomingRev === local.rev && incomingBy <= this.deviceId) return false;
+      // Equal rev: the writer ids decide, against the local row's last
+      // writer — not this device. Two devices holding different content
+      // at the same rev must make the same apply/reject decision, or they
+      // stay diverged permanently.
+      const localBy = (local as { updatedBy?: string }).updatedBy ?? this.deviceId;
+      if (incomingRev === local.rev && incomingBy <= localBy) return false;
     }
     const row = structuredClone(data) as unknown as { id: number };
     if (typeof row.id !== 'number') return false;

@@ -33,6 +33,8 @@ class FakeFirestoreBackend implements FirestoreBackend {
   private seq = 0;
   /** Fault for the next write: 'before-send' (nothing written) or 'after-commit' (written, response lost). */
   failNextWrite: 'before-send' | 'after-commit' | 'unknown-no-write' | null = null;
+  /** One-shot fault: the next tombstone write fails, nothing is written. */
+  failNextTombstoneWrite = false;
   /** Fault for every write until cleared. */
   failWritesWith: FirestoreTransportError | null = null;
   rejectCounterWrites = false;
@@ -106,6 +108,10 @@ class FakeFirestoreBackend implements FirestoreBackend {
   async writeRecords(collection: string, docs: { id: string; data: Record<string, unknown> }[]): Promise<void> {
     this.writeRecordCalls++;
     if (this.failWritesWith) throw this.failWritesWith;
+    if (collection === 'tombstones' && this.failNextTombstoneWrite) {
+      this.failNextTombstoneWrite = false;
+      throw new FirestoreTransportError('tombstone write failed', { maybeCommitted: false });
+    }
     if (collection === 'counters' && this.rejectCounterWrites) {
       throw new FirestoreTransportError('counter denied', { code: 'permission-denied', retryable: false });
     }
@@ -142,9 +148,21 @@ class FakeFirestoreBackend implements FirestoreBackend {
   async queryEventsByDevice(deviceId: string, sequences: number[]): Promise<FirestoreDocSnapshot[]> {
     this.queryByDeviceCalls++;
     const wanted = new Set(sequences);
-    return [...this.events.entries()]
-      .filter(([id, s]) => s.data.deviceId === deviceId && wanted.has(s.data.deviceSequence as number) && !this.dropGapFillIds.has(id))
-      .map(([id, s]) => ({ id, data: s.data, receivedAtMs: s.receivedAtMs }));
+    // Mirror the real backend: the device's log in deviceSequence order,
+    // paged 500 docs at a time until every wanted sequence is found or
+    // the log is exhausted — never an unordered sample.
+    const ordered = [...this.events.entries()]
+      .filter(([, s]) => s.data.deviceId === deviceId)
+      .sort((a, b) => (a[1].data.deviceSequence as number) - (b[1].data.deviceSequence as number));
+    const found: FirestoreDocSnapshot[] = [];
+    for (let i = 0; i < ordered.length && found.length < wanted.size; i += 500) {
+      for (const [id, s] of ordered.slice(i, i + 500)) {
+        if (wanted.has(s.data.deviceSequence as number) && !this.dropGapFillIds.has(id)) {
+          found.push({ id, data: s.data, receivedAtMs: s.receivedAtMs });
+        }
+      }
+    }
+    return found;
   }
 
   tombstoneExists(id: string): boolean {
@@ -523,6 +541,40 @@ describe('Firestore sync transport (fake backend)', () => {
     expect(revlogSignature(a.col)).toEqual(revlogSignature(b.col));
   });
 
+  it('gap fill pages past 500 events to reach a high sequence (§4.2/§9)', async () => {
+    const fake = new FakeFirestoreBackend();
+    const a = await makeDevice(fake);
+    await answer(a, 3);
+    const first = [...a.col.events.values()][0];
+    // 599 further events from A's device, sequences 2..600, injected as
+    // if they had already been pushed (same card, same result, new ids).
+    for (let seq = 2; seq <= 600; seq++) {
+      const clone = structuredClone(first);
+      clone.eventId = `bulk-${seq}`;
+      clone.deviceSequence = seq;
+      clone.lamport = seq;
+      clone.occurredAt = NOW + seq;
+      if (clone.result.revlog) {
+        clone.result.revlog.eventId = clone.eventId;
+        clone.result.revlog.deviceSequence = seq;
+      }
+      fake.injectDoc('events', clone.eventId, eventToWire(clone), fake.clock.now + seq);
+    }
+    const b = await makeSecondDevice(fake, a);
+    const seq550 = 'bulk-550';
+    fake.dropPullIds.add(seq550);
+    fake.dropGapFillIds.add(seq550);
+    await b.client.sync();
+    expect(b.col.events.size).toBe(599);
+    expect(b.client.getState().devices[a.col.deviceId].gaps.map((g) => g.seq)).toEqual([550]);
+    // The gap sits on the second 500-doc page: only a paged fill finds it.
+    fake.dropGapFillIds.delete(seq550);
+    await b.client.sync();
+    expect(b.col.events.size).toBe(600);
+    expect(b.client.getState().devices[a.col.deviceId].gaps).toEqual([]);
+    expect(b.client.getSyncPendingCardUids()).toEqual([]);
+  });
+
   it('gap older than 7 days is declared lost and replay proceeds (§4.3)', async () => {
     const fake = new FakeFirestoreBackend();
     const a = await makeDevice(fake);
@@ -562,6 +614,52 @@ describe('Firestore sync transport (fake backend)', () => {
     await syncAll(a, b);
     expect(a.col.cards.has(a.card.id)).toBe(false);
     expect(b.col.cards.has(b.card.id)).toBe(false);
+  });
+
+  it('a failed tombstone write keeps the deletion pending and lands on retry (§7)', async () => {
+    const fake = new FakeFirestoreBackend();
+    const a = await makeDevice(fake);
+    await a.client.sync();
+    const cardUid = a.card.uid;
+    const deckUid = a.deck.uid;
+    a.col.deleteDeck(a.deck.id);
+    // Fail exactly the tombstone write: the delete events push and the
+    // record docs delete, but no tombstone lands.
+    fake.failNextTombstoneWrite = true;
+    await a.client.sync();
+    expect(a.client.status.state).toBe('error');
+    expect(fake.tombstoneExists(`cards:${cardUid}`)).toBe(false);
+    expect(fake.tombstoneExists(`decks:${deckUid}`)).toBe(false);
+    // The journal entries are still pending and the uid stash is intact:
+    // the retry must re-address the same deletions, not drop them.
+    expect(a.col.pendingSyncCount()).toBeGreaterThan(0);
+    fake.clock.now += 2000; // past the backoff delay (0.5 * 1000ms with random 0.5)
+    await a.client.sync();
+    expect(a.client.status.state).toBe('idle');
+    expect(fake.tombstoneExists(`cards:${cardUid}`)).toBe(true);
+    expect(fake.tombstoneExists(`decks:${deckUid}`)).toBe(true);
+    expect(a.col.pendingSyncCount()).toBe(0);
+  });
+
+  it('equal-rev tie-break compares against the local row\'s last writer, not this device (§11)', async () => {
+    const fake = new FakeFirestoreBackend();
+    const a = await makeDevice(fake);
+    a.col.deviceId = 'device-a';
+    // Install a third-device-written row as if pulled (no journaling).
+    const localRow = { ...a.deck, rev: 2, updatedBy: 'device-c' };
+    a.col.beginRemoteApply();
+    expect(a.col.applyFirestoreRecord('decks', localRow)).toBe(true);
+    a.col.endRemoteApply();
+    // Same rev, writer 'device-b' sorts after this device but before the
+    // local row's last writer: the local row wins, the doc is rejected.
+    const incoming = { ...localRow, updatedBy: 'device-b', name: 'Remote deck' };
+    expect(a.col.applyFirestoreRecord('decks', incoming)).toBe(false);
+    expect(a.col.decks.get(a.deck.id)?.name).toBe(a.deck.name);
+    // Same rev, writer 'device-d' sorts after the local row's last writer:
+    // the remote doc wins.
+    const newer = { ...localRow, updatedBy: 'device-d', name: 'Remote deck' };
+    expect(a.col.applyFirestoreRecord('decks', newer)).toBe(true);
+    expect(a.col.decks.get(a.deck.id)?.name).toBe('Remote deck');
   });
 
   it('disjoint note edits merge with no conflicts (§11)', async () => {
@@ -708,6 +806,28 @@ describe('sync helpers', () => {
     expect(wire.eventId).toBe('e1');
     expect(wirePayloadEquals({ ...wire, receivedAt: NOW }, wire)).toBe(true);
     expect(wirePayloadEquals({ ...wire, rating: 1 }, wire)).toBe(false);
+    // Key order is not part of payload equality: a reordered-but-identical
+    // payload (as Firestore may return it) must not false-mismatch.
+    const reordered = {
+      rating: 3,
+      sched: {},
+      result: null,
+      timeMs: 0,
+      deckUid: 'deck',
+      baseState: null,
+      baseRev: 1,
+      occurredAt: NOW,
+      lamport: 1,
+      deviceSequence: 1,
+      deviceId: 'd1',
+      cardUid: 'c1',
+      kind: 'review',
+      eventId: 'e1',
+      v: 3,
+    };
+    expect(wirePayloadEquals(reordered, wire)).toBe(true);
+    expect(wirePayloadEquals({ ...wire, sched: { b: 2, a: 1 } }, { ...wire, sched: { a: 1, b: 2 } })).toBe(true);
+    expect(wirePayloadEquals({ ...wire, sched: { a: 1 } }, { ...wire, sched: { a: 1, b: 2 } })).toBe(false);
   });
 
   it('mergeNoteFields merges disjoint edits and conflicts on the same field', () => {

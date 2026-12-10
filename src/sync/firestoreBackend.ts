@@ -50,7 +50,12 @@ export interface FirestoreBackend {
   deleteDocs(collection: SyncCollectionName, ids: string[]): Promise<void>;
   /** One pull page, ordered by (receivedAt, id), with the lookback overlap applied. */
   queryCollection(collection: SyncCollectionName, query: PageQuery): Promise<FirestoreDocSnapshot[]>;
-  /** Targeted gap fill: events of one device with the given sequences. */
+  /**
+   * Targeted gap fill: events of one device with the given sequences.
+   * Implementations page the device's log in deviceSequence order (see the
+   * (deviceId, deviceSequence) composite index in firestore.indexes.json);
+   * an unordered bounded sample must never stand in for the wanted rows.
+   */
   queryEventsByDevice(deviceId: string, sequences: number[]): Promise<FirestoreDocSnapshot[]>;
 }
 
@@ -259,25 +264,38 @@ export class RealFirestoreBackend implements FirestoreBackend {
   }
 
   async queryEventsByDevice(deviceId: string, sequences: number[]): Promise<FirestoreDocSnapshot[]> {
-    const { collection: collectionRef, query: firestoreQuery, where, getDocs, limit } = await import('firebase/firestore');
+    const { collection: collectionRef, query: firestoreQuery, where, orderBy, startAfter, limit, getDocs } =
+      await import('firebase/firestore');
     const colRef = collectionRef(this.db, this.collectionPath('events'));
-    // One query per device, filtered client-side by sequence: a composite
-    // (deviceId, deviceSequence) index may not exist, and the gap list is
-    // small (bounded by the vector). The query is bounded by limit so a
-    // device with a huge log cannot wedge the sweep.
-    const snap = await getDocs(
-      firestoreQuery(colRef, where('deviceId', '==', deviceId), limit(500)),
-    ).catch((error: unknown) => {
-      throw toTransportError(error, false);
-    });
     const wanted = new Set(sequences);
-    return snap.docs
-      .map((d) => {
+    if (!wanted.size) return [];
+    // The (deviceId, deviceSequence) composite index (firestore.indexes.json)
+    // orders the device's whole log by sequence, so the wanted sequences
+    // are found by paging through it 500 docs at a time until every one
+    // is found or the log is exhausted. Never an unordered limit(500):
+    // without an order the 500 returned are document-ID-ordered over
+    // random-UUID event ids — an arbitrary sample that misses gaps on any
+    // device with more than 500 events.
+    const found: FirestoreDocSnapshot[] = [];
+    let cursor: unknown = null;
+    for (;;) {
+      const constraints: unknown[] = [where('deviceId', '==', deviceId), orderBy('deviceSequence'), limit(500)];
+      if (cursor !== null) constraints.push(startAfter(cursor));
+      const snap = await getDocs(firestoreQuery(colRef, ...(constraints as never[]))).catch((error: unknown) => {
+        throw toTransportError(error, false);
+      });
+      if (snap.empty) break;
+      for (const d of snap.docs) {
         const data = d.data() as Record<string, unknown>;
+        if (!wanted.has(data.deviceSequence as number)) continue;
         const receivedAt = data.receivedAt as { toMillis?: () => number } | undefined;
-        return { id: d.id, data, receivedAtMs: receivedAt?.toMillis?.() ?? null };
-      })
-      .filter((s) => wanted.has(s.data.deviceSequence as number));
+        found.push({ id: d.id, data, receivedAtMs: receivedAt?.toMillis?.() ?? null });
+      }
+      if (found.length === wanted.size) break;
+      if (snap.docs.length < 500) break;
+      cursor = snap.docs[snap.docs.length - 1];
+    }
+    return found;
   }
 }
 
