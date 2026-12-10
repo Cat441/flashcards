@@ -543,8 +543,14 @@ describe('durable review event log', () => {
   });
 
   it('undoes a review with a compensating event and preserves its revlog', async () => {
-    const { col } = await make(1);
-    const card = [...col.cards.values()][0];
+    const persistence = new MemoryPersistence();
+    const col = new Collection(persistence);
+    col.clock = () => T0;
+    await col.load();
+    const deck = col.getOrCreateDeck('Undo');
+    const note = col.addNote(NT_BASIC, ['front', 'back'], [], deck.id);
+    const card = col.cardsOfNote(note.id)[0];
+    await col.flush();
     const base = { ...card };
     await col.answer(card.id, 3, 650);
     const review = [...col.events.values()][0];
