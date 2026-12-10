@@ -1,6 +1,6 @@
 import { difficultyShifted } from './fsrs';
 import { nextStates } from './scheduler';
-import { CardState, RevlogType, type Card, type ReviewEvent, type Revlog } from './types';
+import { CardState, RevlogType, type Card, type Rating, type ReviewEvent, type Revlog } from './types';
 
 const SCHEDULING_FIELDS = [
   'state',
@@ -107,6 +107,7 @@ function recomputeReview(card: Card, event: ReviewEvent): { card: Card; revlog: 
   if (!sched || event.rating < 1 || event.rating > 4) {
     throw new Error(`Review event ${event.eventId} has invalid scheduler inputs.`);
   }
+  const rating = event.rating as Rating;
   const outcome = nextStates(
     card,
     {
@@ -119,7 +120,7 @@ function recomputeReview(card: Card, event: ReviewEvent): { card: Card; revlog: 
       fuzzSeed: sched.fuzzSeed,
     },
     sched.revlogs,
-  )[event.rating];
+  )[rating];
   const next = { ...outcome.card };
   if (outcome.leech && sched.conf.leechAction === 'suspend') next.suspended = true;
 
