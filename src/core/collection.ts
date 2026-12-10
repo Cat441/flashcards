@@ -705,8 +705,29 @@ export class Collection {
       return JSON.stringify(body);
     };
     for (const event of remoteEvents) {
-      if (event.v !== 1 || !event.eventId || !event.cardUid || !event.deviceId) {
-        throw new Error('A pulled review event has an invalid identity or schema version.');
+      if (
+        event.v !== 1 ||
+        !event.eventId ||
+        !event.cardUid ||
+        event.baseState.uid !== event.cardUid ||
+        event.result.card.uid !== event.cardUid ||
+        !event.deckUid ||
+        !event.deviceId ||
+        !Number.isSafeInteger(event.deviceSequence) ||
+        event.deviceSequence < 1 ||
+        !Number.isFinite(event.occurredAt) ||
+        !Number.isSafeInteger(event.baseRev) ||
+        event.baseRev < 0
+      ) {
+        throw new Error('A pulled review event has an invalid identity, sequence, timestamp, or schema version.');
+      }
+      if (
+        (event.kind === 'review' &&
+          (!event.sched || event.rating < 1 || event.rating > 4 || !event.result.revlog)) ||
+        (event.kind === 'manual' && (!event.manual || event.rating !== 0)) ||
+        (event.result.revlog && event.result.revlog.eventId !== event.eventId)
+      ) {
+        throw new Error(`Review event ${event.eventId} has an invalid operation or result envelope.`);
       }
       const duplicate = unique.get(event.eventId);
       if (duplicate && payload(duplicate) !== payload(event)) {
