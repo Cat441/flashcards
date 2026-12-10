@@ -149,10 +149,11 @@ function recomputeReview(card: Card, event: ReviewEvent): { card: Card; revlog: 
 /**
  * Rebuilds one card's scheduling state from its event history.
  *
- * The earliest base revision supplies the agreed starting snapshot. Events
- * are then ordered by (occurredAt, deviceId, eventId). A cached result is
- * accepted only when both its base revision and scheduling state match the
- * current replay head; stale concurrent results are recomputed from intent.
+ * The earliest base revision supplies the starting snapshot. Per-device
+ * streams retain deviceSequence order, then their available heads are merged
+ * by timestamp and device ID. A cached result is accepted only when both its
+ * base revision and scheduling state match the replay head; stale results are
+ * recomputed from the stored rating and scheduler inputs.
  */
 export function replayReviewEvents(
   localCard: Card,
