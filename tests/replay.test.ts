@@ -471,3 +471,77 @@ describe('deterministic review replay', () => {
     expect(replay.card.rev).toBe(3);
   });
 });
+
+describe('delete events (SYNC_TEST_PLAN §6.6)', () => {
+  function deleteEvent(
+    base: Card,
+    deviceId: string,
+    deviceSequence: number,
+    occurredAt: number,
+    eventId: string,
+    lamport: number,
+  ): ReviewEvent {
+    return {
+      v: 3,
+      eventId,
+      kind: 'manual',
+      cardUid: base.uid,
+      deckUid: 'deck-uid',
+      deviceId,
+      deviceSequence,
+      lamport,
+      occurredAt,
+      baseRev: base.rev,
+      baseState: { ...base },
+      rating: 0,
+      timeMs: 0,
+      sched: null,
+      manual: { action: 'delete' },
+      result: {
+        card: { ...base },
+        revlog: {
+          id: occurredAt,
+          occurredAt,
+          eventId,
+          deviceId,
+          deviceSequence,
+          v: 1,
+          cardId: base.id,
+          ease: 0,
+          ivl: 0,
+          lastIvl: base.ivl,
+          factor: 0,
+          time: 0,
+          type: RevlogType.Manual,
+        },
+      },
+      delivery: 'pending',
+    };
+  }
+
+  it('marks the card deleted and keeps every event in history', () => {
+    const base = card();
+    const review = reviewEvent(base, 3, 'device-a', 1, NOW + 1_000, 'event-review', 1);
+    const del = deleteEvent(review.result.card, 'device-a', 2, NOW + 2_000, 'event-delete', 2);
+    const replay = replayReviewEvents(base, [review, del], 20);
+    expect(replay.deleted).toBe(true);
+    expect(replay.revlogs).toHaveLength(2);
+    expect(replay.eventIds).toEqual(['event-review', 'event-delete']);
+  });
+
+  it('a review after the delete still lands in history but does not resurrect the card', () => {
+    const base = card();
+    const review = reviewEvent(base, 3, 'device-a', 1, NOW + 1_000, 'event-review', 1);
+    const del = deleteEvent(review.result.card, 'device-a', 2, NOW + 2_000, 'event-delete', 2);
+    const late = reviewEvent(del.result.card, 1, 'device-b', 1, NOW + 3_000, 'event-late', 3);
+    const replay = replayReviewEvents(base, [review, del, late], 20);
+    expect(replay.deleted).toBe(true);
+    expect(replay.revlogs).toHaveLength(3);
+  });
+
+  it('a log without a delete event is not deleted', () => {
+    const base = card();
+    const review = reviewEvent(base, 3, 'device-a', 1, NOW + 1_000, 'event-review', 1);
+    expect(replayReviewEvents(base, [review], 20).deleted).toBe(false);
+  });
+});

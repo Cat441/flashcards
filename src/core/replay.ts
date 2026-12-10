@@ -30,6 +30,12 @@ export interface ReplayResult {
   schedVersionBlocked: boolean;
   /** Review events skipped by the scheduler-version gate, in replay order. */
   blockedEventIds: string[];
+  /**
+   * True when the log holds a delete event for the card. The card is gone
+   * from the live set and no later event resurrects it; its events and
+   * revlog rows stay in history.
+   */
+  deleted: boolean;
 }
 
 export class ReplayBaseConflictError extends Error {
@@ -90,6 +96,10 @@ function manualResult(card: Card, event: ReviewEvent): Card {
         step: 0,
         mod: event.occurredAt,
       };
+    case 'delete':
+      // The card leaves the live set; the caller removes the row (see
+      // ReplayResult.deleted). Its events and revlog rows stay in history.
+      return card;
     case 'patch': {
       const next = { ...card } as Card & Record<string, unknown>;
       for (const [field, value] of Object.entries(manual.patch)) {
@@ -189,8 +199,12 @@ export function replayReviewEvents(
   }
   const events = orderByLamport([...unique.values()]);
   if (!events.length) {
-    return { card: localCard, revlogs: [], eventIds: [], leechEventIds: [], schedVersionBlocked: false, blockedEventIds: [] };
+    return { card: localCard, revlogs: [], eventIds: [], leechEventIds: [], schedVersionBlocked: false, blockedEventIds: [], deleted: false };
   }
+  // A delete event is terminal: the card leaves the live set and no later
+  // event resurrects it. The loop still runs so every event keeps its
+  // revlog row in history.
+  const deleted = events.some((event) => event.manual?.action === 'delete');
 
   const minBaseRev = Math.min(...events.map((event) => event.baseRev));
   const baseCandidates = events
@@ -272,5 +286,6 @@ export function replayReviewEvents(
     leechEventIds,
     schedVersionBlocked: blockedEventIds.length > 0,
     blockedEventIds,
+    deleted,
   };
 }

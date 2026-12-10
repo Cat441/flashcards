@@ -705,6 +705,23 @@ export class Collection {
       .filter((event): event is ReviewEvent => !!event);
     const createdEventIds = new Set(createdEvents.map((event) => event.eventId));
 
+    // A card with a delete event in the log stays deleted: undoing an
+    // earlier op must not resurrect it (the next replay would delete it
+    // again). Its orphaned note stays deleted too.
+    const deletedCardUids = new Set<string>();
+    const deletedNoteIds = new Set<number>();
+    for (const [, previous] of entry.before.get('cards') ?? []) {
+      if (previous === undefined) continue;
+      const card = previous as Card;
+      const hasDelete = [...this.events.values()].some(
+        (event) => event.cardUid === card.uid && event.manual?.action === 'delete',
+      );
+      if (hasDelete) {
+        deletedCardUids.add(card.uid);
+        deletedNoteIds.add(card.noteId);
+      }
+    }
+
     for (const [store, records] of entry.before) {
       for (const [id, previous] of records) {
         const currentRevlog = store === 'revlog' ? this.revlog.get(id as number) : undefined;
@@ -720,6 +737,8 @@ export class Collection {
         // Never roll back the per-device event sequence after an event has been
         // written. The compensation receives the next sequence number.
         if (store === 'meta' && id === 'deviceSequence' && createdEvents.length) continue;
+        if (store === 'cards' && previous !== undefined && deletedCardUids.has((previous as Card).uid)) continue;
+        if (store === 'notes' && previous !== undefined && deletedNoteIds.has(id as number)) continue;
         if (previous === undefined) this.remove(store, id);
         else if (store === 'events') this.putEvent(CLONE(previous) as ReviewEvent);
         else this.put(store, CLONE(previous) as { id: number });
@@ -868,7 +887,7 @@ export class Collection {
         (event.kind === 'review' &&
           (!event.sched!.schedVersion || !Number.isFinite(event.sched!.elapsedDays) || !Number.isSafeInteger(event.sched!.seedReps))) ||
         (event.kind === 'manual' && (!event.manual || event.rating !== 0 || event.sched !== null)) ||
-        (event.kind === 'manual' && !['forget', 'setDueDate', 'patch'].includes(event.manual!.action)) ||
+        (event.kind === 'manual' && !['forget', 'setDueDate', 'patch', 'delete'].includes(event.manual!.action)) ||
         (event.kind === 'review' && !['fsrs', 'sm2'].includes(event.sched!.scheduler)) ||
         (event.result.revlog && (event.result.revlog.eventId !== event.eventId || event.result.revlog.deviceId !== event.deviceId || event.result.revlog.deviceSequence !== event.deviceSequence))
       ) {
@@ -939,7 +958,11 @@ export class Collection {
       const replay = replayReviewEvents(card, events, (event) => deckIdsByUid.get(event.deckUid)!);
       if (replay.schedVersionBlocked) this.schedVersionBlockedCards.add(uid);
       else this.schedVersionBlockedCards.delete(uid);
-      if (JSON.stringify(replay.card) !== JSON.stringify(card)) {
+      if (replay.deleted) {
+        this.remove('cards', card.id);
+        if (!(this.cardsByNote.get(card.noteId)?.length)) this.remove('notes', card.noteId);
+        updated++;
+      } else if (JSON.stringify(replay.card) !== JSON.stringify(card)) {
         this.put('cards', replay.card);
         updated++;
       }
@@ -1087,7 +1110,11 @@ export class Collection {
   }
 
   deleteDeck(deckId: number) {
-    this.transact('Delete deck', () => {
+    // Card deletion is final (see deleteCardsAndOrphanNotes), so the whole
+    // deck delete is not undoable either: undo could not restore the cards.
+    this.transact(
+      'Delete deck',
+      () => {
       for (const d of this.deckAndChildren(deckId).reverse()) {
         if (d.dyn) this.emptyFiltered(d.id);
         const cards = [...this.cards.values()].filter((c) => c.deckId === d.id);
@@ -1104,7 +1131,9 @@ export class Collection {
         }
         this.remove('decks', d.id);
       }
-    });
+      },
+      { undoable: false },
+    );
   }
 
   setDeckCollapsed(deckId: number, collapsed: boolean) {
@@ -1801,25 +1830,54 @@ export class Collection {
   }
 
   deleteCardsAndOrphanNotes(cardIds: number[]) {
-    this.transact('Delete', () => {
-      const notes = new Set<number>();
-      for (const id of cardIds) {
-        const c = this.cards.get(id);
-        if (!c) continue;
-        notes.add(c.noteId);
-        this.remove('cards', id);
-        for (const r of [...(this.revlogByCard.get(id) ?? [])]) this.remove('revlog', r.id);
-      }
-      for (const nid of notes) if (!(this.cardsByNote.get(nid)?.length)) this.remove('notes', nid);
-    });
+    // Deletion is final (design §6.3.6): there is no un-delete op. Each card
+    // records one manual 'delete' event, in card-UID order, so the delete
+    // syncs to other devices and no later review resurrects the card. The
+    // card's review events and revlog rows are preserved as history.
+    // Note and content edits are record changes outside the event log: they
+    // do not affect replay, and a delete never carries note content.
+    const cards = cardIds
+      .map((id) => this.cards.get(id))
+      .filter((c): c is Card => !!c)
+      .sort((a, b) => a.uid.localeCompare(b.uid));
+    if (!cards.length) return;
+    this.transact(
+      'Delete',
+      () => {
+        const notes = new Set<number>();
+        const now = this.clock();
+        for (const c of cards) {
+          notes.add(c.noteId);
+          const baseState = CLONE(c);
+          const revlog = this.addRevlog({
+            cardId: c.id,
+            occurredAt: now,
+            ease: 0,
+            ivl: 0,
+            lastIvl: c.ivl,
+            factor: 0,
+            time: 0,
+            type: RevlogType.Manual,
+          });
+          this.recordManualEvent(baseState, baseState, { action: 'delete' }, now, revlog);
+          this.remove('cards', c.id);
+        }
+        for (const nid of notes) if (!(this.cardsByNote.get(nid)?.length)) this.remove('notes', nid);
+      },
+      { undoable: false },
+    );
   }
 
   deleteNotes(noteIds: number[]) {
-    this.transact('Delete notes', () => {
-      const cardIds = noteIds.flatMap((n) => this.cardsByNote.get(n) ?? []);
-      this.deleteCardsAndOrphanNotes(cardIds);
-      for (const n of noteIds) this.remove('notes', n);
-    });
+    this.transact(
+      'Delete notes',
+      () => {
+        const cardIds = noteIds.flatMap((n) => this.cardsByNote.get(n) ?? []);
+        this.deleteCardsAndOrphanNotes(cardIds);
+        for (const n of noteIds) this.remove('notes', n);
+      },
+      { undoable: false },
+    );
   }
 
   // ---------- notes ----------
