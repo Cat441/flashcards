@@ -214,7 +214,9 @@ export function replayReviewEvents(
       revlog = event.result.revlog ? { ...event.result.revlog } : undefined;
     }
 
-    next.rev = previous.rev + 1;
+    // Card revisions can also advance for local-only deck placement changes.
+    // Preserve those gaps while ensuring concurrent events still advance once.
+    next.rev = Math.max(previous.rev + 1, event.baseRev + 1);
     next.mod = event.occurredAt;
     if (revlog) {
       revlog.id = event.result.revlog!.id;
