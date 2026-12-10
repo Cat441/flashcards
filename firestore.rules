@@ -72,9 +72,15 @@ service cloud.firestore {
     match /users/{uid}/events/{eventId} {
       allow read: if isOwner(uid);
       allow create: if isOwner(uid) && isValidEvent(eventId);
-      // No update, no delete: events are append-only history. A retried
-      // push after a lost response is resolved by the §3 getAll
-      // pre-check, never by rewriting the doc.
+      // No update: events are append-only history. A retried push
+      // after a lost response is resolved by the §3 getAll pre-check,
+      // never by rewriting the doc.
+      // Owner delete IS allowed, for account deletion only
+      // (deleteAccountData deletes all nine collections): allowing it
+      // weakens append-only — an owner can delete their own history —
+      // but per-user isolation still holds, since the rule requires
+      // isOwner(uid) and no other user gains anything.
+      allow delete: if isOwner(uid);
     }
 
     match /users/{uid}/cards/{cardUid} {
@@ -110,7 +116,10 @@ service cloud.firestore {
     match /users/{uid}/settings/{docId} {
       allow read: if isOwner(uid);
       allow create, update: if isOwner(uid) && docId == 'settings' && request.resource.data.v is int && request.resource.data.v >= 1;
-      // The settings singleton is never deleted.
+      // Owner delete allowed for account deletion only
+      // (deleteAccountData deletes all nine collections); sync itself
+      // never deletes the settings singleton.
+      allow delete: if isOwner(uid);
     }
 
     match /users/{uid}/tombstones/{docId} {
@@ -134,7 +143,10 @@ service cloud.firestore {
         && request.resource.data.day == day
         && request.resource.data.newDone is int && request.resource.data.newDone >= 0
         && request.resource.data.revDone is int && request.resource.data.revDone >= 0;
-      // Counters are a cache over the event log; never deleted.
+      // Counters are a cache over the event log. Owner delete allowed
+      // for account deletion only (deleteAccountData deletes all nine
+      // collections); sync itself never deletes a counter.
+      allow delete: if isOwner(uid);
     }
 
     // Everything else is denied: no rule above matches it.

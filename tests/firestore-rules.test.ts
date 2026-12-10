@@ -16,9 +16,10 @@
  * What is proved here: user A cannot read or write user B's documents
  * in any of the nine collections the transport uses (events, cards,
  * notes, notetypes, decks, configs, settings, tombstones, counters);
- * events are append-only; tombstone rewrites are identical-only; and
- * collections the app does not use (meta, devices, conflicts,
- * mediaMeta) are denied outright.
+ * events are append-only in sync (no update; owner delete is allowed
+ * only so account deletion can remove all nine collections);
+ * tombstone rewrites are identical-only; and collections the app does
+ * not use (meta, devices, conflicts, mediaMeta) are denied outright.
  *
  * The event fixture is not hand-written: it is a real ReviewEvent run
  * through eventToWire, the same function the transport pushes, so a
@@ -209,13 +210,17 @@ maybeDescribe('Firestore security rules (emulator)', () => {
     await assertFails(setDoc(doc(alice, `users/${ALICE}/cards/card-1`), { uid: 'card-1' }));
   });
 
-  it('events are append-only: create allowed, update and delete denied', async () => {
+  it('events are append-only in sync: create allowed, update denied; owner delete allowed for account deletion', async () => {
     const alice = db(ALICE);
     const ref = doc(alice, `users/${ALICE}/events/event-1`);
     await assertSucceeds(setDoc(ref, validEvent('event-1')));
     await assertFails(updateDoc(ref, { rating: 1 }));
     await assertFails(setDoc(ref, { ...validEvent('event-1'), rating: 1 }));
-    await assertFails(deleteDoc(ref));
+    // Owner delete is allowed so deleteAccountData can remove all nine
+    // collections; it weakens append-only for the owner alone, and
+    // per-user isolation still holds (the cross-user test above denies
+    // Bob the same delete).
+    await assertSucceeds(deleteDoc(ref));
   });
 
   it('event creates must match the wire shape', async () => {
@@ -241,11 +246,13 @@ maybeDescribe('Firestore security rules (emulator)', () => {
     );
   });
 
-  it('settings is a singleton: only settings/settings, never deleted', async () => {
+  it('settings is a singleton: only settings/settings; owner delete allowed for account deletion', async () => {
     const alice = db(ALICE);
     await assertSucceeds(setDoc(doc(alice, `users/${ALICE}/settings/settings`), { v: 1 }));
     await assertFails(setDoc(doc(alice, `users/${ALICE}/settings/other`), { v: 1 }));
-    await assertFails(deleteDoc(doc(alice, `users/${ALICE}/settings/settings`)));
+    // Sync never deletes settings, but account deletion does:
+    // deleteAccountData removes all nine collections.
+    await assertSucceeds(deleteDoc(doc(alice, `users/${ALICE}/settings/settings`)));
     // The schema version has a lower bound, like every other record.
     await assertFails(setDoc(doc(alice, `users/${ALICE}/settings/settings`), { v: 0 }));
   });
@@ -284,15 +291,42 @@ maybeDescribe('Firestore security rules (emulator)', () => {
     await assertSucceeds(deleteDoc(ref));
   });
 
-  it('counters accept absolute values and are never deleted', async () => {
+  it('counters accept absolute values; owner delete allowed for account deletion', async () => {
     const alice = db(ALICE);
     const ref = doc(alice, `users/${ALICE}/counters/2026-10-29`);
     await assertSucceeds(setDoc(ref, validCounter('2026-10-29')));
     await assertSucceeds(updateDoc(ref, { newDone: 4, revDone: 5 }));
-    await assertFails(deleteDoc(ref));
+    // Sync never deletes counters, but account deletion does:
+    // deleteAccountData removes all nine collections.
+    await assertSucceeds(deleteDoc(ref));
     // The day must match the doc id, and counts must be non-negative.
     await assertFails(setDoc(doc(alice, `users/${ALICE}/counters/2026-10-29`), validCounter('2026-10-28')));
     await assertFails(setDoc(ref, { ...validCounter('2026-10-29'), newDone: -1 }));
+  });
+
+  it('owner can delete a doc in all nine collections (the account-deletion delete set)', async () => {
+    const alice = db(ALICE);
+    // Seed one doc per collection, bypassing rules, exactly as the
+    // cross-user read test does — then delete each one as the owner.
+    // This is the delete set deleteAccountData() performs
+    // ([...SYNC_COLLECTIONS, 'counters']): if any collection denied
+    // owner delete, stage 1 of AccountSession.deleteAccount() would
+    // fail against real Firestore and the account could never be
+    // deleted.
+    await env.withSecurityRulesDisabled(async (admin) => {
+      const adminDb = admin.firestore();
+      for (const c of COLLECTIONS) {
+        await setDoc(doc(adminDb, `users/${ALICE}/${c.name}/${c.id}`), c.data(c.id));
+      }
+    });
+    for (const c of COLLECTIONS) {
+      await assertSucceeds(deleteDoc(doc(alice, `users/${ALICE}/${c.name}/${c.id}`)));
+    }
+    // And the docs are really gone.
+    for (const c of COLLECTIONS) {
+      const snap = await getDoc(doc(alice, `users/${ALICE}/${c.name}/${c.id}`));
+      expect(snap.exists()).toBe(false);
+    }
   });
 
   it('collections the app does not use are denied outright', async () => {

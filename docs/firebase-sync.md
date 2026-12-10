@@ -31,7 +31,7 @@ executable form of the test plan.
 
 ```
 users/{uid}/
-  events/{eventId}        ReviewEvent / ManualEvent, append-only, never updated
+  events/{eventId}        ReviewEvent / ManualEvent, append-only in sync (never updated; the owner may delete their own docs as part of account deletion)
   cards/{cardUid}         Derived card cache (from the event log)
   notes/{noteUid}         Note doc (rev-ordered, per-field merge on pull)
   notetypes/{uid}         Notetype doc
@@ -130,21 +130,28 @@ every other user:
 
 - Everything lives under `users/{uid}/`, and every rule requires
   `request.auth.uid == uid`. Unauthenticated access is denied outright.
-- Events are append-only: create with a valid wire shape
+- Events are append-only in sync: create with a valid wire shape
   (`v` 1–3, `kind` review/manual, `eventId` equal to the doc id,
   `deviceId`, `deviceSequence` ≥ 1, `lamport` ≥ 1, `baseHash`,
-  `eventHash`); no update, no delete.
+  `eventHash`); no update. The owner may delete their own event docs,
+  only as part of account deletion (see below): that weakens
+  append-only for the owner alone — an owner can delete their own
+  history — while per-user isolation still holds, since the rule
+  requires `request.auth.uid == uid` and no other user gains anything.
+  Sync itself never deletes an event.
 - Record docs (cards, notes, notetypes, decks, configs) are upserts
   whose `uid` must equal the doc id and whose `v` is a schema version;
   the owner may delete them (tombstoning deletes the doc).
-- `settings/settings` is the only settings doc, never deleted.
+- `settings/settings` is the only settings doc. Sync never deletes it,
+  but the owner may delete it as part of account deletion.
 - Tombstones allow create and compaction deletes; an update is allowed
   only when the sole differing field is `receivedAt`, which the
   transport stamps with `serverTimestamp()` on every write — a retried
   tombstone write is therefore an identical rewrite, and any other
   rewrite is denied.
 - Counters accept absolute values (`day` equal to the doc id,
-  non-negative counts), never deleted.
+  non-negative counts). Sync never deletes a counter, but the owner may
+  delete one as part of account deletion.
 - Nothing else is readable or writable: there is no rule for
   `meta/sync`, `devices`, `conflicts`, or `mediaMeta`, because the
   transport writes none of them, and the catch-all denies them.
@@ -166,7 +173,11 @@ stages (`AccountSession.deleteAccount()`):
    collections, paged and deleted in batches
    (`FirestoreSyncClient.deleteAccountData()`), repeating the sweep
    until a pass finds nothing so a sync run already in flight cannot
-   leave resurrected docs behind.
+   leave resurrected docs behind. The rules allow the owner to delete
+   a doc in every one of the nine collections, so this stage can
+   complete against real Firestore; without that, the first non-empty
+   events/settings/counters batch would fail with permission-denied
+   and the account could never be deleted.
 2. Delete the Firebase Auth user. Firebase requires a recent sign-in
    for this; an old session fails with a plain-language prompt to sign
    in again first.
@@ -255,8 +266,10 @@ start/stop/start race in `startServerSync`.
 
 Also verified: `tests/firestore-rules.test.ts` (Firestore emulator, CI
 `rules` job) proves user A cannot read or write user B's documents in
-any collection, events are append-only, tombstone rewrites are
-identical-only, and unused collections are denied;
+any collection, events are append-only in sync (owner delete allowed
+only for account deletion, and proved for all nine collections by a
+dedicated test), tombstone rewrites are identical-only, and unused
+collections are denied;
 `tests/account-deletion.test.ts` proves subtree deletion (count and
 completeness), the staged `deleteAccount()` flow and its abort paths
 against a fake backend; `tests/firestore-sync.test.ts` proves reviews
