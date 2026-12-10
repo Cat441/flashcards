@@ -1286,6 +1286,16 @@ export class Collection {
         sched.today = today;
         const priorRevlogs = CLONE(this.revlogByCard.get(card.id) ?? []);
         const baseState = CLONE(card);
+        const baseMemoryState =
+          sched.scheduler === 'fsrs' && card.state !== CardState.New
+            ? currentMemory(
+                card,
+                normalizeWeights(sched.conf.fsrsParams),
+                sched.conf.historicalRetention ?? 0.9,
+                priorRevlogs,
+                sched,
+              )
+            : null;
         const outcome = nextStates(card, sched, priorRevlogs)[rating];
         let next = outcome.card;
         if (next.odid !== undefined) {
@@ -1356,7 +1366,7 @@ export class Collection {
             scheduler: sched.scheduler,
             fuzz: sched.fuzz,
             fuzzSeed: sched.fuzzSeed ?? card.uid,
-            revlogs: sched.scheduler === 'fsrs' && card.state !== CardState.New && (!card.stability || !card.difficulty) ? priorRevlogs : [],
+            baseMemoryState: baseMemoryState ? CLONE(baseMemoryState) : null,
           },
           result: { card: CLONE(finalCard), revlog: CLONE(revlog) },
           delivery: 'pending',
