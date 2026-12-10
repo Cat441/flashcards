@@ -35,6 +35,35 @@ import { orderByDeviceStream, orderByLamport } from './event-order';
 export const DEFAULT_DECK_ID = 1;
 export const DEFAULT_CONFIG_ID = 1;
 
+/** Undo window for a deck delete (ms): matches the toast action lifetime (5.2s, redesign spec section 9). */
+export const DELETE_UNDO_MS = 5200;
+
+/**
+ * A deck delete waiting out its Undo window (#125). Phase 1 removes the
+ * deck, its cards and orphaned notes from the live maps but records no
+ * delete events and journals nothing, so an Undo restores the snapshot
+ * with no sync side effects. Phase 2 (expiry, or the next load after the
+ * app was closed mid-window) records the same manual 'delete' events and
+ * journal entries an immediate delete would have. Persisted in meta
+ * `pendingDeckDeletes` so a kill during the window cannot lose the
+ * delete — or resurrect the deck.
+ */
+export interface PendingDeckDelete {
+  deckId: number;
+  /** clock() at confirm time; the delete events carry this as occurredAt. */
+  deletedAt: number;
+  /** Deck subtree snapshot (target plus descendants), pre-delete state. */
+  decks: Deck[];
+  /** Subtree cards, pre-delete state (before a filtered deck's cards return home). */
+  cards: Card[];
+  /** Notes of the subtree cards, pre-delete state. */
+  notes: Note[];
+  /** Cards actually deleted (those in non-dyn decks); the rest returned home. */
+  deletedCardIds: number[];
+  /** Notes orphaned by the delete. */
+  orphanedNoteIds: number[];
+}
+
 
 export const DEFAULT_SETTINGS: Settings = {
   scheduler: 'fsrs',
@@ -178,6 +207,13 @@ export class Collection {
    * tombstone after the row is gone. Persisted in meta `deletedUids`.
    */
   private deletedUids = new Map<string, string>();
+  /**
+   * Deck deletes inside their Undo window (#125): deck id -> snapshot.
+   * Persisted in meta `pendingDeckDeletes`; timers live only in memory and
+   * are re-armed by finalizing on load instead.
+   */
+  private pendingDeckDeletes = new Map<number, PendingDeckDelete>();
+  private pendingDeckDeleteTimers = new Map<number, ReturnType<typeof setTimeout>>();
   /** Card UIDs whose replay is frozen by an event with an unsupported scheduler version (local-only, re-derived whenever the card's events replay). */
   schedVersionBlockedCards = new Set<string>();
   /** Local-only key/value data (not synced), e.g. the loaded content version. */
@@ -276,6 +312,15 @@ export class Collection {
     if (mediaNames) this.mediaNames = new Set(await mediaNames.call(this.persistence));
     this.reindex();
     this.ensureDefaults();
+    // Finish deck deletes whose Undo window ended while the app was closed
+    // (#125): the deck is already gone locally, so the delete events and
+    // sync journal entries must still be recorded, or the delete would be
+    // lost and a later sync could resurrect the deck.
+    const pendingDeletes = meta.find((m) => m.key === 'pendingDeckDeletes')?.value as PendingDeckDelete[] | undefined;
+    for (const p of pendingDeletes ?? []) {
+      this.pendingDeckDeletes.set(p.deckId, p);
+      this.finalizeDeckDelete(p.deckId);
+    }
     this.checkDayRollover();
     this.emit();
   }
@@ -582,12 +627,20 @@ export class Collection {
   }
   private journalDirty = false;
 
-  private remove(store: StoreName, id: IDBValidKey) {
+  /**
+   * Removes a row from a live map and queues the storage delete. With
+   * `journal: false` the removal is local-only: no sync journal entry and
+   * no deleted-uid tombstone. Deck delete-undo (#125) uses that for the
+   * first phase of a delete — the deck leaves the live maps immediately,
+   * but nothing syncs until the Undo window expires and the delete is
+   * finalized, so an Undo has nothing to un-sync.
+   */
+  private remove(store: StoreName, id: IDBValidKey, opts: { journal?: boolean } = {}) {
     this.record(store, id);
     const map = this.mapFor(store);
     const prev = map.get(id);
     if (prev === undefined) return;
-    if (!this.applyingRemote) {
+    if (opts.journal !== false && !this.applyingRemote) {
       const uid = (prev as { uid?: string }).uid;
       if (typeof uid === 'string' && uid) {
         this.deletedUids.set(`${store}:${id}`, uid);
@@ -601,7 +654,21 @@ export class Collection {
     if (!this.dels.has(store)) this.dels.set(store, new Set());
     this.dels.get(store)!.add(id);
     this.scheduleFlush();
-    if (store !== 'events') this.journal(store, id as number);
+    if (opts.journal !== false && store !== 'events') this.journal(store, id as number);
+  }
+
+  /**
+   * Records the sync side of a removal whose row is already gone from the
+   * live maps: the deleted-uid tombstone and the journal entry. The second
+   * phase of a deck delete (#125) calls this for each snapshotted record
+   * once the Undo window expires.
+   */
+  private journalRemoval(store: StoreName, id: number, uid: string) {
+    if (!this.applyingRemote) {
+      this.deletedUids.set(`${store}:${id}`, uid);
+      this.queuePut('meta', 'deletedUids', { key: 'deletedUids', value: [...this.deletedUids] });
+    }
+    this.journal(store, id);
   }
 
   private queuePut(store: StoreName, key: IDBValidKey, value: unknown) {
@@ -816,6 +883,21 @@ export class Collection {
       }
     }
 
+    // Same rule for a deck delete inside its Undo window (#125): the
+    // deck, its cards and their notes are already out of the live maps,
+    // so undoing an earlier op (e.g. a review graded just before the
+    // delete) must not resurrect any of them before the window expires.
+    // The pending delete's own Undo toast is the only way those records
+    // come back.
+    const pendingCardUids = new Set<string>();
+    const pendingNoteIds = new Set<number>();
+    const pendingDeckIds = new Set<number>();
+    for (const pending of this.pendingDeckDeletes.values()) {
+      for (const card of pending.cards) pendingCardUids.add(card.uid);
+      for (const note of pending.notes) pendingNoteIds.add(note.id);
+      for (const deck of pending.decks) pendingDeckIds.add(deck.id);
+    }
+
     for (const [store, records] of entry.before) {
       for (const [id, previous] of records) {
         const currentRevlog = store === 'revlog' ? this.revlog.get(id as number) : undefined;
@@ -833,6 +915,9 @@ export class Collection {
         if (store === 'meta' && id === 'deviceSequence' && createdEvents.length) continue;
         if (store === 'cards' && previous !== undefined && deletedCardUids.has((previous as Card).uid)) continue;
         if (store === 'notes' && previous !== undefined && deletedNoteIds.has(id as number)) continue;
+        if (store === 'cards' && previous !== undefined && pendingCardUids.has((previous as Card).uid)) continue;
+        if (store === 'notes' && previous !== undefined && pendingNoteIds.has(id as number)) continue;
+        if (store === 'decks' && previous !== undefined && pendingDeckIds.has(id as number)) continue;
         if (previous === undefined) this.remove(store, id);
         else if (store === 'events') this.putEvent(CLONE(previous) as ReviewEvent);
         else this.put(store, CLONE(previous) as { id: number });
@@ -1707,11 +1792,16 @@ export class Collection {
   deleteDeck(deckId: number) {
     // Card deletion is final (see deleteCardsAndOrphanNotes), so the whole
     // deck delete is not undoable either: undo could not restore the cards.
+    const subtree = this.deckAndChildren(deckId);
     this.transact(
       'Delete deck',
       () => {
-      for (const d of this.deckAndChildren(deckId).reverse()) {
-        if (d.dyn) this.emptyFiltered(d.id);
+      // Empty filtered decks first, for the same reason as
+      // beginDeckDelete: a home deck sorting after its filtered deck
+      // would otherwise be deleted before the filtered deck empties into
+      // it, stranding cards with a deckId pointing at a deleted deck.
+      for (const d of subtree) if (d.dyn) this.emptyFiltered(d.id);
+      for (const d of [...subtree].reverse()) {
         const cards = [...this.cards.values()].filter((c) => c.deckId === d.id);
         this.deleteCardsAndOrphanNotes(cards.map((c) => c.id));
         if (d.id === DEFAULT_DECK_ID) {
@@ -1729,6 +1819,172 @@ export class Collection {
       },
       { undoable: false },
     );
+  }
+
+  /**
+   * Deck delete with Undo (#125): phase 1 of a two-phase delete. The deck
+   * subtree leaves the live maps immediately, so every screen (Decks,
+   * Browse, Stats, study) stops showing it at once, but no delete events
+   * are recorded and nothing is journaled for sync yet — the delete is
+   * not real until the Undo window expires. Returns false when the deck
+   * does not exist or already has a pending delete.
+   *
+   * This is deliberately not the generic undo stack: the toast's Undo must
+   * restore exactly this deck, never whatever unrelated action happens to
+   * sit on top of the stack (the old menu's bug, #113).
+   */
+  beginDeckDelete(deckId: number): boolean {
+    const subtree = this.deckAndChildren(deckId);
+    if (!subtree.length || this.pendingDeckDeletes.has(deckId)) return false;
+    const subtreeIds = new Set(subtree.map((d) => d.id));
+    const cards = [...this.cards.values()].filter((c) => subtreeIds.has(c.deckId));
+    const noteIds = new Set(cards.map((c) => c.noteId));
+    const notes = [...noteIds].map((id) => this.notes.get(id)).filter((n): n is Note => !!n);
+    const deletedCardIds: number[] = [];
+    const orphanedNoteIds: number[] = [];
+    const pending: PendingDeckDelete = {
+      deckId,
+      deletedAt: this.clock(),
+      decks: subtree.map((d) => CLONE(d)),
+      cards: cards.map((c) => CLONE(c)),
+      notes: notes.map((n) => CLONE(n)),
+      deletedCardIds,
+      orphanedNoteIds,
+    };
+    this.transact(
+      'Delete deck',
+      () => {
+        // Empty every filtered deck in the subtree first. A filtered
+        // deck's cards return home unconditionally, and a home deck that
+        // sorts after the filtered deck would be deleted before it in the
+        // reverse loop below; emptying first guarantees the returned cards
+        // land in a live deck and are then deleted with it, instead of
+        // being stranded with a deckId pointing at a deleted deck (#134
+        // review: nested filtered deck inside a deleted parent).
+        for (const d of subtree) if (d.dyn) this.emptyFiltered(d.id);
+        for (const d of [...subtree].reverse()) {
+          // Cards still in the deck after emptyFiltered are the ones this
+          // delete destroys; a filtered deck's cards returned home instead.
+          for (const c of [...this.cards.values()].filter((c) => c.deckId === d.id)) {
+            deletedCardIds.push(c.id);
+            this.remove('cards', c.id, { journal: false });
+          }
+          if (d.id === DEFAULT_DECK_ID) {
+            if (d.name !== 'Default') {
+              this.put('decks', { ...d, name: 'Default', mod: this.clock() });
+            }
+            continue;
+          }
+          this.remove('decks', d.id, { journal: false });
+        }
+        for (const nid of noteIds) {
+          if (!(this.cardsByNote.get(nid)?.length)) {
+            orphanedNoteIds.push(nid);
+            this.remove('notes', nid, { journal: false });
+          }
+        }
+      },
+      { undoable: false },
+    );
+    this.pendingDeckDeletes.set(deckId, pending);
+    this.persistPendingDeckDeletes();
+    this.pendingDeckDeleteTimers.set(deckId, setTimeout(() => this.finalizeDeckDelete(deckId), DELETE_UNDO_MS));
+    return true;
+  }
+
+  /**
+   * Cancels a pending deck delete (#125): restores the deck, its cards
+   * (with scheduling state intact) and its notes from the snapshot. Only
+   * records that are missing or differ from the snapshot are written back,
+   * so a note shared with a surviving card is left alone. Returns false
+   * when nothing was pending for this deck.
+   */
+  cancelDeckDelete(deckId: number): boolean {
+    const pending = this.pendingDeckDeletes.get(deckId);
+    if (!pending) return false;
+    const timer = this.pendingDeckDeleteTimers.get(deckId);
+    if (timer !== undefined) clearTimeout(timer);
+    this.pendingDeckDeleteTimers.delete(deckId);
+    this.pendingDeckDeletes.delete(deckId);
+    this.persistPendingDeckDeletes();
+    this.transact(
+      'Restore deck',
+      () => {
+        for (const deck of pending.decks) this.restoreRecord('decks', deck);
+        for (const card of pending.cards) this.restoreRecord('cards', card);
+        // A note that still exists live was never removed: a surviving
+        // card references it. It needs no restoring, and restoring it
+        // would clobber an edit made through that card during the window.
+        for (const note of pending.notes) {
+          if (!this.notes.has(note.id)) this.restoreRecord('notes', note);
+        }
+      },
+      { undoable: false },
+    );
+    return true;
+  }
+
+  private restoreRecord<T extends { id: number }>(store: StoreName, snapshot: T) {
+    const live = this.mapFor(store).get(snapshot.id) as T | undefined;
+    if (!live || JSON.stringify(live) !== JSON.stringify(snapshot)) {
+      this.put(store, CLONE(snapshot));
+    }
+  }
+
+  private persistPendingDeckDeletes() {
+    this.queuePut('meta', 'pendingDeckDeletes', { key: 'pendingDeckDeletes', value: [...this.pendingDeckDeletes.values()] });
+  }
+
+  /**
+   * Phase 2 of a deck delete (#125): makes a pending delete final. Records
+   * exactly the manual 'delete' events and sync journal entries an
+   * immediate delete would have recorded — same event shape, same
+   * occurredAt (the confirm time) — so replay and the sync transport see
+   * nothing different from a delete performed at confirm time. Returns
+   * false when nothing was pending for this deck.
+   */
+  finalizeDeckDelete(deckId: number): boolean {
+    const pending = this.pendingDeckDeletes.get(deckId);
+    if (!pending) return false;
+    const timer = this.pendingDeckDeleteTimers.get(deckId);
+    if (timer !== undefined) clearTimeout(timer);
+    this.pendingDeckDeleteTimers.delete(deckId);
+    this.pendingDeckDeletes.delete(deckId);
+    this.persistPendingDeckDeletes();
+    const deckUidById = new Map(pending.decks.map((d) => [d.id, d.uid]));
+    const deletedCards = pending.cards
+      .filter((c) => pending.deletedCardIds.includes(c.id))
+      .sort((a, b) => a.uid.localeCompare(b.uid));
+    this.transact(
+      'Delete deck',
+      () => {
+        for (const c of deletedCards) {
+          const deckUid = deckUidById.get(c.odid ?? c.deckId);
+          if (!deckUid) continue;
+          const revlog = this.addRevlog({
+            cardId: c.id,
+            occurredAt: pending.deletedAt,
+            ease: 0,
+            ivl: 0,
+            lastIvl: c.ivl,
+            factor: 0,
+            time: 0,
+            type: RevlogType.Manual,
+          });
+          this.recordManualEvent(CLONE(c), CLONE(c), { action: 'delete' }, pending.deletedAt, revlog, deckUid);
+          this.journalRemoval('cards', c.id, c.uid);
+        }
+        for (const nid of pending.orphanedNoteIds) {
+          const note = pending.notes.find((n) => n.id === nid);
+          if (note) this.journalRemoval('notes', nid, note.uid);
+        }
+        for (const d of pending.decks) {
+          if (d.id !== DEFAULT_DECK_ID) this.journalRemoval('decks', d.id, d.uid);
+        }
+      },
+      { undoable: false },
+    );
+    return true;
   }
 
   setDeckCollapsed(deckId: number, collapsed: boolean) {
@@ -2275,9 +2531,13 @@ export class Collection {
     manual: NonNullable<ReviewEvent['manual']>,
     occurredAt: number,
     revlog?: Revlog,
+    // Deck uid for the event. Defaults to the card's home deck in the live
+    // maps; deck-delete finalization (#125) passes it from the snapshot
+    // instead, because the deck record is already gone by then.
+    deckUid?: string,
   ) {
-    const homeDeck = this.decks.get(resultCard.odid ?? resultCard.deckId);
-    if (!homeDeck?.uid) throw new Error('Manual event is missing stable deck identity');
+    const homeDeckUid = deckUid ?? this.decks.get(resultCard.odid ?? resultCard.deckId)?.uid;
+    if (!homeDeckUid) throw new Error('Manual event is missing stable deck identity');
     const eventId = revlog?.eventId ?? newUuid();
     let deviceSequence = revlog?.deviceSequence;
     if (deviceSequence === undefined) {
@@ -2290,7 +2550,7 @@ export class Collection {
       eventId,
       kind: 'manual',
       cardUid: baseState.uid,
-      deckUid: homeDeck.uid,
+      deckUid: homeDeckUid,
       deviceId: this.deviceId,
       deviceSequence,
       lamport: this.tickLamport(),
@@ -2923,6 +3183,11 @@ export class Collection {
       clearTimeout(this.flushTimer);
       this.flushTimer = null;
     }
+    // A pending deck delete must not finalize into a disposed collection;
+    // its persisted snapshot is finalized on the next load instead (#125).
+    for (const timer of this.pendingDeckDeleteTimers.values()) clearTimeout(timer);
+    this.pendingDeckDeleteTimers.clear();
+    this.pendingDeckDeletes.clear();
     this.cards.clear();
     this.notes.clear();
     this.notetypes.clear();

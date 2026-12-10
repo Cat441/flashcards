@@ -14,14 +14,15 @@ import { deckColor, dueOfCounts, findDeckNode, retentionForDeck } from './deckUt
 //
 // The menu has exactly five actions (#113): Study, Browse cards, Rename,
 // Export deck, and Delete deck in red, separated. The old 14-entry menu is
-// gone. Two deliberate deviations from the spec are documented here and in
-// the PR body:
-//  - Delete keeps its confirm step and has no Undo toast. Deck deletion is
-//    final by design (collection.deleteDeck runs undoable:false: card
-//    deletion cannot be restored from the sync event log), so an Undo
-//    button could not restore the deck — the old menu's Undo actually
-//    undid whatever unrelated action was on top of the undo stack. The
-//    confirm names the card count and the Default-deck consequence.
+// gone. Notes on the spec:
+//  - Delete keeps its confirm step, then shows an Undo toast (5.2s).
+//    The delete is two-phase (collection.beginDeckDelete): the deck
+//    leaves the live maps at once but nothing syncs until the window
+//    expires, so Undo restores the deck and its cards with scheduling
+//    state intact (#125). The toast's Undo calls cancelDeckDelete for
+//    exactly this deck — never the generic undo stack, whose top entry
+//    could be an unrelated action. The confirm names the card count and
+//    the Default-deck consequence.
 //  - The detail back button reads "‹ Decks" via the NavBar's left slot;
 //    the navbar title is the deck name.
 //  - Filtered decks get Edit and Empty controls on the detail view itself
@@ -126,9 +127,15 @@ function DeckMenuSheet({
                   ? `This clears this deck and its subdecks, including ${total} card${total === 1 ? '' : 's'}. The default deck will remain available as “Default”.`
                   : `This deletes the deck and its ${total} card${total === 1 ? '' : 's'}.`;
               if (await confirm(`Delete “${d.name}”?`, msg, 'Delete', true)) {
-                col.deleteDeck(d.id);
-                toast('Deck deleted');
-                navigate('', true);
+                if (col.beginDeckDelete(d.id)) {
+                  toast('Deck deleted', {
+                    label: 'Undo',
+                    run: () => {
+                      if (col.cancelDeckDelete(d.id)) toast('Deck restored', undefined, { icon: 'check' });
+                    },
+                  });
+                  navigate('', true);
+                }
               }
             })
           }
