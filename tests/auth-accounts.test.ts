@@ -1,9 +1,10 @@
+import 'fake-indexeddb/auto';
 import { describe, expect, it } from 'vitest';
 import { accountDbName, isValidEmail, LEGACY_DB_NAME, passwordError } from '../src/core/accounts';
 import { friendlyAuthError, type AuthProvider, type AuthUser } from '../src/core/auth';
 import type { DeviceMetaLike, KnownAccount } from '../src/core/deviceMeta';
 import { Collection } from '../src/core/collection';
-import { MemoryPersistence, type Persistence, type StoreName } from '../src/core/db';
+import { IdbPersistence, MemoryPersistence, type Persistence, type StoreName } from '../src/core/db';
 import { AccountSession } from '../src/ui/session';
 import { SyncClient } from '../src/sync/client';
 import type { SyncResponse } from '../src/sync/protocol';
@@ -230,6 +231,51 @@ describe('AccountSession', () => {
     await session.signOut();
     await session.signInWithEmail('a@example.com', 'secret1');
     expect(session.col.sortedDecks().filter((d) => d.name === 'Legacy-deck')).toHaveLength(1);
+  });
+
+  it('migrates media with the pre-auth collection (IdbPersistence loads media lazily)', async () => {
+    // Real IndexedDB via fake-indexeddb: IdbPersistence.loadAll() returns []
+    // for media, so a MemoryPersistence-backed test would mask a migration
+    // that drops blobs. Regression test for the first-sign-in media loss.
+    const auth = new FakeAuthProvider();
+    const meta = new MemoryDeviceMeta();
+    const stores = new Map<string, Persistence>();
+    const session = new AccountSession({
+      authProvider: auth,
+      deviceMetaStore: meta,
+      createPersistence: (name) => {
+        let p = stores.get(name);
+        if (!p) {
+          p = new IdbPersistence(name);
+          stores.set(name, p);
+        }
+        return p;
+      },
+    });
+    // Pre-auth local data, including a media blob, in the legacy database.
+    const legacyPersistence = new IdbPersistence(LEGACY_DB_NAME);
+    const legacy = new Collection(legacyPersistence);
+    await legacy.load();
+    await addDeckWithNote(legacy, 'Legacy-deck');
+    await legacy.putMedia('pic.png', new Blob(['fake-png-bytes'], { type: 'image/png' }));
+    await legacy.flush();
+    await legacyPersistence.close();
+
+    await session.init();
+    const userA = await session.signUpWithEmail('media@example.com', 'secret1');
+    expect(session.col.sortedDecks().map((d) => d.name)).toContain('Legacy-deck');
+    expect(await meta.getLegacyMigratedTo()).toBe(userA.uid);
+    // The migrated account keeps the blob: mediaNames lists it and
+    // getMedia() returns its bytes, so cards referencing it still render.
+    expect(session.col.mediaNames.has('pic.png')).toBe(true);
+    const blob = await session.col.getMedia('pic.png');
+    expect(blob).toBeDefined();
+    expect(await blob!.text()).toBe('fake-png-bytes');
+
+    // The legacy database is untouched: the blob is still there as a backup.
+    const legacyCheck = new IdbPersistence(LEGACY_DB_NAME);
+    expect(await legacyCheck.getMedia('pic.png')).toBeDefined();
+    await legacyCheck.close();
   });
 
   it('wipe() is scoped to the signed-in account', async () => {

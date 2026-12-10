@@ -282,6 +282,19 @@ export class AccountSession {
     try {
       const rows = await legacy.loadAll();
       const puts = rowsToPuts(rows);
+      // IdbPersistence.loadAll() returns [] for media: blobs load lazily
+      // (src/core/db.ts), so copy media by name the way
+      // Collection.replaceWithStaged does. Without this the rows migrate
+      // but their blobs never do, and cards referencing media silently
+      // break in the new account (its mediaNames stays empty).
+      const mediaRows = puts.get('media')!;
+      const mediaNames = await (legacy as { mediaNames?: () => Promise<string[]> }).mediaNames?.();
+      for (const name of mediaNames ?? []) {
+        if (mediaRows.has(name)) continue;
+        const blob = await (legacy as { getMedia?: (name: string) => Promise<Blob | undefined> }).getMedia?.(name);
+        if (!blob) throw new Error(`Legacy media "${name}" could not be read`);
+        mediaRows.set(name, { name, data: blob });
+      }
       if ([...puts.values()].some((m) => m.size > 0)) {
         await persistence.write(puts, new Map());
       }
