@@ -548,6 +548,7 @@ describe('Firestore sync transport (fake backend)', () => {
     const fake = new FakeFirestoreBackend();
     const a = await makeDevice(fake);
     await answer(a, 3);
+    await a.client.sync(); // sequence 1 is on the server before the bulk inject
     const first = [...a.col.events.values()][0];
     // 599 further events from A's device, sequences 2..600, injected as
     // if they had already been pushed (same card, same result, new ids).
@@ -648,6 +649,7 @@ describe('Firestore sync transport (fake backend)', () => {
     const fake = new FakeFirestoreBackend();
     const a = await makeDevice(fake);
     a.col.deviceId = 'device-a';
+    await a.client.sync(); // clears the local journal, so the pulled rows may apply
     // Install a third-device-written row as if pulled (no journaling).
     const localRow = { ...a.deck, rev: 2, updatedBy: 'device-c' };
     a.col.beginRemoteApply();
