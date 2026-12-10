@@ -303,24 +303,36 @@ export function nextStates(card: Card, ctx: SchedContext, revlogs: readonly Revl
     difficulty: mems[g].difficulty,
   });
   const fsrsIvl = (g: Rating) => intervalFor(w, mems[g].stability, retention);
-  const fit = (raw: number, minimum: number) =>
-    constrainedIvl(raw, minimum, conf.maxIvl, elapsed, ctx.fuzz, rand);
+  const fit = (raw: number, minimum: number, fuzz = ctx.fuzz) =>
+    constrainedIvl(raw, minimum, conf.maxIvl, fuzz, rand);
+  const secsUntilRollover = Math.max(
+    0,
+    Math.floor((dayStart(today + 1, ctx.rolloverHour) - now) / 1000),
+  );
+  const learningInterval = (
+    c: Card,
+    state: CardState,
+    step: number,
+    rawSecs: number,
+    type: RevlogType,
+  ): Outcome => {
+    c.state = state;
+    c.step = step;
+    if (rawSecs >= secsUntilRollover) {
+      const days = Math.floor((rawSecs - secsUntilRollover) / DAY_SECS) + 1;
+      c.due = dayStart(today + days, ctx.rolloverHour);
+      return { card: c, revlogType: type, revlogIvl: days, lastIvl, secs: days * DAY_SECS, leech: false };
+    }
+    const extra = ctx.fuzz ? Math.floor(Math.min(rawSecs * 0.25, 300)) : 0;
+    const secs = rawSecs + (extra > 0 ? Math.floor(rand * extra) : 0);
+    c.due = now + secs * 1000;
+    return { card: c, revlogType: type, revlogIvl: -secs, lastIvl, secs, leech: false };
+  };
   const lastIvl =
     card.state === CardState.Review || card.state === CardState.Relearning ? card.ivl : 0;
 
-  const learnStep = (c: Card, state: CardState, step: number, mins: number, type: RevlogType): Outcome => {
-    c.state = state;
-    c.step = step;
-    let secs = Math.round(mins * 60);
-    if (mins >= 1440) {
-      const days = Math.max(1, Math.round(mins / 1440));
-      c.due = dayStart(today + days, ctx.rolloverHour);
-      secs = days * 86400;
-    } else {
-      c.due = now + secs * 1000;
-    }
-    return { card: c, revlogType: type, revlogIvl: -secs, lastIvl, secs, leech: false };
-  };
+  const learnStep = (c: Card, state: CardState, step: number, mins: number, type: RevlogType): Outcome =>
+    learningInterval(c, state, step, stepSecs(mins), type);
   const toReview = (c: Card, ivl: number, type: RevlogType): Outcome => {
     c.state = CardState.Review;
     c.step = 0;
@@ -335,13 +347,8 @@ export function nextStates(card: Card, ctx: SchedContext, revlogs: readonly Revl
    * The caller sets `c.ivl` first when the state carries a review interval
    * (relearning); learning cards keep their interval as-is, like `learnStep`.
    */
-  const shortTermLearn = (c: Card, state: CardState, step: number, rawIvl: number, type: RevlogType): Outcome => {
-    c.state = state;
-    c.step = step;
-    const secs = Math.floor(rawIvl * 86400);
-    c.due = now + secs * 1000;
-    return { card: c, revlogType: type, revlogIvl: -secs, lastIvl, secs, leech: false };
-  };
+  const shortTermLearn = (c: Card, state: CardState, step: number, rawIvl: number, type: RevlogType): Outcome =>
+    learningInterval(c, state, step, Math.floor(rawIvl * DAY_SECS), type);
 
   const out = {} as Record<Rating, Outcome>;
 
