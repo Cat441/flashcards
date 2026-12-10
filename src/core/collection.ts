@@ -16,7 +16,7 @@ import {
 } from './types';
 import { STORES, type Persistence, type StoreName } from './db';
 import { dayOf, dayStart } from './time';
-import { DEFAULT_CONFIG, nextStates, type Outcome, type SchedContext, elapsedDays, currentMemory } from './scheduler';
+import { DEFAULT_CONFIG, nextStates, SCHED_VERSIONS, type Outcome, type SchedContext, elapsedDays, currentMemory } from './scheduler';
 import { builtinNotetypes } from './notetypes';
 import { cardOrdinals } from './template';
 import { compileSearch, type SearchEnv } from './search';
@@ -138,6 +138,8 @@ export class Collection {
   /** Local changes not yet pushed to the sync server: `${store}:${id}` -> change time. */
   syncJournal = new Map<string, number>();
   syncState: { clientId: string; cursor: number } = { clientId: '', cursor: 0 };
+  /** Card UIDs whose replay is frozen by an event with an unsupported scheduler version (local-only, re-derived whenever the card's events replay). */
+  schedVersionBlockedCards = new Set<string>();
   /** Local-only key/value data (not synced), e.g. the loaded content version. */
   localMeta: Record<string, unknown> = {};
   private applyingRemote = false;
@@ -168,7 +170,7 @@ export class Collection {
     for (const rawEvent of all.events as ReviewEvent[]) {
       const event = this.migrateReviewEvent(rawEvent);
       this.events.set(event.eventId, event);
-      if (event.v !== rawEvent.v) this.queuePut('events', event.eventId, event);
+      if (JSON.stringify(event) !== JSON.stringify(rawEvent)) this.queuePut('events', event.eventId, event);
     }
     this.reseedLastId();
     this.migrateIdentity();
@@ -403,11 +405,32 @@ export class Collection {
       // v3 adds the Lamport timestamp. Events written before it never left
       // this device (no transport exists yet), so the per-device sequence —
       // which already preserves each device's causal order — is a sound
-      // Lamport value for them.
+      // Lamport value for them. Fall through: the pin-fill below must also
+      // run for v1/v2 events, which were written before pinning.
       const lamport = (current as unknown as { lamport?: number }).lamport ?? current.deviceSequence;
-      return { ...current, v: 3, lamport };
+      current = { ...current, v: 3, lamport };
     }
     if (current.v !== 3) throw new Error(`Unsupported review event schema version: ${event.v}`);
+    // Fill pinned scheduler inputs on review events written before pinning
+    // (§6.4). They are reconstructed exactly: the version from the
+    // scheduler kind, elapsed days from the stored base state and day, and
+    // the fuzz-seed reps from the stored base state's reps.
+    if (current.kind === 'review' && current.sched) {
+      const sched = current.sched;
+      if (sched.schedVersion === undefined || sched.elapsedDays === undefined || sched.seedReps === undefined) {
+        current = {
+          ...current,
+          sched: {
+            ...sched,
+            schedVersion: sched.schedVersion ?? SCHED_VERSIONS[sched.scheduler],
+            elapsedDays:
+              sched.elapsedDays ??
+              elapsedDays(current.baseState, { today: sched.today, rolloverHour: sched.rolloverHour }),
+            seedReps: sched.seedReps ?? current.baseState.reps,
+          },
+        };
+      }
+    }
     return current;
   }
 
@@ -842,6 +865,8 @@ export class Collection {
       if (
         (event.kind === 'review' &&
           (!event.sched || !Object.prototype.hasOwnProperty.call(event.sched, 'baseMemoryState') || event.rating < 1 || event.rating > 4 || !event.result.revlog)) ||
+        (event.kind === 'review' &&
+          (!event.sched!.schedVersion || !Number.isFinite(event.sched!.elapsedDays) || !Number.isSafeInteger(event.sched!.seedReps))) ||
         (event.kind === 'manual' && (!event.manual || event.rating !== 0 || event.sched !== null)) ||
         (event.kind === 'manual' && !['forget', 'setDueDate', 'patch'].includes(event.manual!.action)) ||
         (event.kind === 'review' && !['fsrs', 'sm2'].includes(event.sched!.scheduler)) ||
@@ -912,6 +937,8 @@ export class Collection {
       const events = [...this.events.values()].filter((event) => event.cardUid === uid);
       if (!events.length || events.some((event) => !deckIdsByUid.has(event.deckUid))) continue;
       const replay = replayReviewEvents(card, events, (event) => deckIdsByUid.get(event.deckUid)!);
+      if (replay.schedVersionBlocked) this.schedVersionBlockedCards.add(uid);
+      else this.schedVersionBlockedCards.delete(uid);
       if (JSON.stringify(replay.card) !== JSON.stringify(card)) {
         this.put('cards', replay.card);
         updated++;
@@ -1380,6 +1407,11 @@ export class Collection {
         const sched = this.schedContext(card);
         sched.now = now;
         sched.today = today;
+        // Pin the scheduler inputs this computation actually uses, so a
+        // later replay reproduces it exactly even under concurrency or a
+        // config change (§6.4).
+        sched.elapsedDays = elapsedDays(card, { today, rolloverHour: sched.rolloverHour });
+        sched.seedReps = card.reps;
         const priorRevlogs = CLONE(this.revlogByCard.get(card.id) ?? []);
         const baseState = CLONE(card);
         const baseMemoryState =
@@ -1464,8 +1496,11 @@ export class Collection {
             fuzz: sched.fuzz,
             fuzzSeed: sched.fuzzSeed ?? card.uid,
             baseMemoryState: baseMemoryState ? CLONE(baseMemoryState) : null,
+            schedVersion: SCHED_VERSIONS[sched.scheduler],
+            elapsedDays: sched.elapsedDays,
+            seedReps: sched.seedReps,
           },
-          result: { card: CLONE(finalCard), revlog: CLONE(revlog), leech: outcome.leech },
+          result: { card: CLONE(finalCard), revlog: CLONE(revlog), leech: outcome.leech, schedVersion: SCHED_VERSIONS[sched.scheduler] },
           delivery: 'pending',
         });
       },

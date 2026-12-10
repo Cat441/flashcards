@@ -1,6 +1,6 @@
 import { difficultyShifted } from './fsrs';
 import { orderByLamport } from './event-order';
-import { nextStates } from './scheduler';
+import { nextStates, SUPPORTED_SCHED_VERSIONS } from './scheduler';
 import { CardState, RevlogType, type Card, type Rating, type ReviewEvent, type Revlog } from './types';
 
 const SCHEDULING_FIELDS = [
@@ -26,6 +26,10 @@ export interface ReplayResult {
   revlogs: Revlog[];
   eventIds: string[];
   leechEventIds: string[];
+  /** True when a review event was skipped for an unsupported scheduler version. */
+  schedVersionBlocked: boolean;
+  /** Review events skipped by the scheduler-version gate, in replay order. */
+  blockedEventIds: string[];
 }
 
 export class ReplayBaseConflictError extends Error {
@@ -117,6 +121,10 @@ function recomputeReview(card: Card, event: ReviewEvent): { card: Card; revlog: 
       scheduler: sched.scheduler,
       fuzz: sched.fuzz,
       fuzzSeed: sched.fuzzSeed,
+      // Pinned inputs (§6.4): replay uses the originating device's elapsed
+      // days and reps, never values recomputed from the replayed card.
+      elapsedDays: sched.elapsedDays,
+      seedReps: sched.seedReps,
     },
     [],
   )[rating];
@@ -155,12 +163,20 @@ function recomputeReview(card: Card, event: ReviewEvent): { card: Card; revlog: 
  * offline. A cached result is accepted only when both its base revision and
  * scheduling state match the replay head; stale results are recomputed from
  * the stored rating and scheduler inputs.
+ *
+ * A review event carrying a scheduler version outside the supported set
+ * stops review replay for this card: the event stays in the log, the
+ * derived state freezes at the last replayable review, and the card is
+ * flagged via `schedVersionBlocked` until the app is updated. Manual events
+ * carry no scheduler version and keep applying past a blocked review.
  */
 export function replayReviewEvents(
   localCard: Card,
   input: readonly ReviewEvent[],
   homeDeckId: number | ((event: ReviewEvent) => number),
+  opts: { supportedSchedVersions?: ReadonlySet<string> } = {},
 ): ReplayResult {
+  const supportedVersions = opts.supportedSchedVersions ?? SUPPORTED_SCHED_VERSIONS;
   const deckIdFor = (event: ReviewEvent) => typeof homeDeckId === 'number' ? homeDeckId : homeDeckId(event);
   const unique = new Map<string, ReviewEvent>();
   for (const event of input) {
@@ -172,7 +188,9 @@ export function replayReviewEvents(
     if (!prior) unique.set(event.eventId, event);
   }
   const events = orderByLamport([...unique.values()]);
-  if (!events.length) return { card: localCard, revlogs: [], eventIds: [], leechEventIds: [] };
+  if (!events.length) {
+    return { card: localCard, revlogs: [], eventIds: [], leechEventIds: [], schedVersionBlocked: false, blockedEventIds: [] };
+  }
 
   const minBaseRev = Math.min(...events.map((event) => event.baseRev));
   const baseCandidates = events
@@ -186,8 +204,23 @@ export function replayReviewEvents(
   card.rev = minBaseRev;
   const revlogs: Revlog[] = [];
   const leechEventIds: string[] = [];
+  const blockedEventIds: string[] = [];
+  // Once a review is blocked by its scheduler version, every later review
+  // is unreplayable too: its recompute would run from the frozen state
+  // with inputs computed against the blocked review's result. Manual
+  // events are absolute assignments and keep applying.
+  let reviewBlocked = false;
 
   for (const event of events) {
+    if (event.kind === 'review') {
+      const version = event.sched?.schedVersion;
+      if (version && !supportedVersions.has(version)) reviewBlocked = true;
+      if (reviewBlocked) {
+        blockedEventIds.push(event.eventId);
+        continue;
+      }
+    }
+
     const previous = card;
     const baseMatches = event.baseRev === previous.rev && sameSchedulingState(previous, event.baseState);
     let next: Card;
@@ -232,5 +265,12 @@ export function replayReviewEvents(
     card = next;
   }
 
-  return { card, revlogs, eventIds: events.map((event) => event.eventId), leechEventIds };
+  return {
+    card,
+    revlogs,
+    eventIds: events.map((event) => event.eventId),
+    leechEventIds,
+    schedVersionBlocked: blockedEventIds.length > 0,
+    blockedEventIds,
+  };
 }

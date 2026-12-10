@@ -4,7 +4,7 @@ import { orderByLamport } from '../src/core/event-order';
 import { MemoryPersistence } from '../src/core/db';
 import { difficultyShifted } from '../src/core/fsrs';
 import { dayOf } from '../src/core/time';
-import { nextStates } from '../src/core/scheduler';
+import { elapsedDays, nextStates, SCHED_VERSIONS } from '../src/core/scheduler';
 import { NT_BASIC } from '../src/core/notetypes';
 import { CardState, type Card, type DeckConfig, type ReviewEvent, type Revlog } from '../src/core/types';
 
@@ -67,9 +67,23 @@ function expectSameDerivedState(a: Card, b: Card) {
   for (const field of DERIVED_FIELDS) expect(b[field]).toBe(a[field]);
 }
 
-function remoteReview(base: Card, deckUid: string, conf: DeckConfig): ReviewEvent {
+function remoteReview(
+  base: Card,
+  deckUid: string,
+  conf: DeckConfig,
+  overrides: {
+    rating?: 1 | 2 | 3 | 4;
+    eventId?: string;
+    deviceId?: string;
+    deviceSequence?: number;
+    lamport?: number;
+    occurredAt?: number;
+    schedVersion?: string;
+  } = {},
+): ReviewEvent {
   const foreign = { ...base, id: base.id + 90_000, noteId: base.noteId + 90_000, deckId: base.deckId + 90_000 };
-  const occurredAt = NOW + 1_000;
+  const rating = overrides.rating ?? 1;
+  const occurredAt = overrides.occurredAt ?? NOW + 1_000;
   const sched = {
     now: occurredAt,
     today: dayOf(occurredAt, 4),
@@ -79,19 +93,22 @@ function remoteReview(base: Card, deckUid: string, conf: DeckConfig): ReviewEven
     fuzz: false,
     fuzzSeed: base.uid,
     baseMemoryState: base.stability !== undefined && base.difficulty !== undefined ? { stability: base.stability, difficulty: base.difficulty } : null,
+    schedVersion: overrides.schedVersion ?? SCHED_VERSIONS.fsrs,
+    elapsedDays: elapsedDays(base, { today: dayOf(occurredAt, 4), rolloverHour: 4 }),
+    seedReps: base.reps,
   };
-  const outcome = nextStates(foreign, sched, [])[1];
+  const outcome = nextStates(foreign, sched, [])[rating];
   const next = { ...outcome.card, rev: base.rev + 1 };
-  const eventId = 'remote-event-1';
+  const eventId = overrides.eventId ?? 'remote-event-1';
   const revlog: Revlog = {
     id: occurredAt,
     occurredAt,
     eventId,
-    deviceId: 'remote-device',
-    deviceSequence: 1,
+    deviceId: overrides.deviceId ?? 'remote-device',
+    deviceSequence: overrides.deviceSequence ?? 1,
     v: 1,
     cardId: foreign.id,
-    ease: 1,
+    ease: rating,
     ivl: outcome.revlogIvl,
     lastIvl: outcome.lastIvl,
     factor: next.difficulty === undefined ? Math.round((next.ease || 0) * 1000) : Math.round(difficultyShifted(next.difficulty) * 1000),
@@ -106,16 +123,16 @@ function remoteReview(base: Card, deckUid: string, conf: DeckConfig): ReviewEven
     kind: 'review',
     cardUid: base.uid,
     deckUid,
-    deviceId: 'remote-device',
-    deviceSequence: 1,
-    lamport: 1,
+    deviceId: overrides.deviceId ?? 'remote-device',
+    deviceSequence: overrides.deviceSequence ?? 1,
+    lamport: overrides.lamport ?? 1,
     occurredAt,
     baseRev: base.rev,
     baseState: { ...foreign },
-    rating: 1,
+    rating,
     timeMs: 900,
     sched,
-    result: { card: next, revlog },
+    result: { card: next, revlog, schedVersion: sched.schedVersion },
     delivery: 'pending',
   };
 }
@@ -297,5 +314,92 @@ describe('two-device Lamport ordering (SYNC_TEST_PLAN §1)', () => {
     const second = [...reloaded.events.values()].find((event) => event.eventId !== first.eventId)!;
     expect(second.lamport).toBe(2);
     expect(reloaded.lamport).toBe(2);
+  });
+});
+
+describe('pinned scheduler inputs (SYNC_TEST_PLAN §5)', () => {
+  it('replays a concurrent review with its pinned config, not the device current config', async () => {
+    const a = await makeCollection();
+    const b = await loadDevice(cloneBaseRows(a.persistence));
+    // B's deck config changes after A's review was recorded. Replay must
+    // still use A's pinned inputs, not B's changed config.
+    const cfg = b.col.configs.get(b.deck.configId)!;
+    b.col.bulk('Change deck config', (api) => {
+      api.putConfig({ ...cfg, desiredRetention: 0.95 });
+    });
+    await b.col.answer(b.card.id, 1, 900);
+    const stateAfterB = { ...b.col.cards.get(b.card.id)! };
+    const eventA = remoteReview(a.card, a.deck.uid, a.col.configForCard(a.card), {
+      rating: 3,
+      eventId: 'remote-good',
+      lamport: 2,
+    });
+    expect(await b.col.applyReviewEvents([eventA])).toBe(1);
+    const derived = b.col.cards.get(b.card.id)!;
+    const expected = nextStates(stateAfterB, eventA.sched!, [])[3].card;
+    expect(derived.ivl).toBe(expected.ivl);
+    expect(derived.due).toBe(expected.due);
+    expect(derived.stability).toBe(expected.stability);
+    // And it must not match a replay under B's changed config.
+    const changed = nextStates(
+      stateAfterB,
+      { ...eventA.sched!, conf: { ...eventA.sched!.conf, desiredRetention: 0.95 } },
+      [],
+    )[3].card;
+    // The fixture must actually distinguish the two configs.
+    expect(changed.ivl).not.toBe(expected.ivl);
+    expect(derived.ivl).not.toBe(changed.ivl);
+  });
+
+  it('migrates v1 and v2 review events, filling the §6.4 pins', async () => {
+    const { col, deck, card: base } = await makeCollection();
+    const conf = col.configForCard(base);
+    // As written by PR #82: no Lamport timestamp, no pins, and no
+    // baseMemoryState (v1 stored the revlogs on the sched instead).
+    const v1full = remoteReview(base, deck.uid, conf, {
+      eventId: 'legacy-v1',
+      deviceSequence: 1,
+    });
+    const { lamport: _lamport, ...v1event } = v1full;
+    const { schedVersion: _v1sv, elapsedDays: _v1ed, seedReps: _v1sr, baseMemoryState: _v1bm, ...v1sched } = v1full.sched!;
+    const v1 = { ...v1event, v: 1, sched: { ...v1sched, revlogs: [] } } as unknown as ReviewEvent;
+    // As written by PR #83: Lamport timestamp present, pins still absent.
+    const v2full = remoteReview(base, deck.uid, conf, {
+      eventId: 'legacy-v2',
+      deviceSequence: 2,
+      lamport: 2,
+    });
+    const { schedVersion: _v2sv, elapsedDays: _v2ed, seedReps: _v2sr, ...v2sched } = v2full.sched!;
+    const v2 = { ...v2full, v: 2, sched: v2sched } as unknown as ReviewEvent;
+
+    expect(await col.applyReviewEvents([v1, v2])).toBe(2);
+    for (const eventId of ['legacy-v1', 'legacy-v2']) {
+      const stored = col.events.get(eventId)!;
+      expect(stored.v).toBe(3);
+      expect(stored.sched!.schedVersion).toBe(SCHED_VERSIONS.fsrs);
+      expect(stored.sched!.elapsedDays).toBe(
+        elapsedDays(base, { today: dayOf(NOW + 1_000, 4), rolloverHour: 4 }),
+      );
+      expect(stored.sched!.seedReps).toBe(base.reps);
+    }
+    // The v1 event's Lamport timestamp comes from its device sequence.
+    expect(col.events.get('legacy-v1')!.lamport).toBe(1);
+  });
+
+  it('stores an event with a future scheduler version but freezes the card and flags it', async () => {
+    const { col, deck, card: base } = await makeCollection();
+    const future = remoteReview(base, deck.uid, col.configForCard(base), {
+      eventId: 'future-event',
+      schedVersion: 'fsrs-9/candidate-1',
+    });
+    expect(await col.applyReviewEvents([future])).toBe(1);
+    expect(col.events.has('future-event')).toBe(true);
+    const frozen = col.cards.get(base.id)!;
+    expect(frozen.state).toBe(base.state);
+    expect(frozen.due).toBe(base.due);
+    expect(frozen.ivl).toBe(base.ivl);
+    expect(frozen.rev).toBe(base.rev);
+    expect(col.revlog.size).toBe(0);
+    expect(col.schedVersionBlockedCards.has(base.uid)).toBe(true);
   });
 });

@@ -18,7 +18,34 @@ export interface SchedContext {
   fuzz: boolean;
   /** Stable card identity used as the cross-device fuzz seed. */
   fuzzSeed?: string;
+  /**
+   * Pinned elapsed days for this computation (FIREBASE_SYNC_DESIGN.md §6.4).
+   * Replay uses the pinned value, never recomputes it from `lastReview` and
+   * the current clock: recomputation would give a different value if the
+   * replay happens on a different day, or from a different base state under
+   * concurrency. Falls back to the computed value when absent (old events).
+   */
+  elapsedDays?: number;
+  /**
+   * Pinned reps at answer time: the fuzz-seed input (FIREBASE_SYNC_DESIGN.md
+   * §6.4). Replay draws the same fuzz factor the originating device drew.
+   * Falls back to the card's reps when absent (old events).
+   */
+  seedReps?: number;
 }
+
+/**
+ * Scheduler implementations that have written review events, per
+ * FIREBASE_SYNC_DESIGN.md §6.4. Format is `{algorithm}-{major}/{implementation}`.
+ */
+export const SCHED_VERSIONS = { fsrs: 'fsrs-6/candidate-1', sm2: 'sm2/candidate-1' } as const;
+
+/**
+ * Scheduler versions this build can replay. Bump only on an incompatible
+ * scheduler change; an event carrying an unknown version freezes replay
+ * for its card until the app is updated (see replay.ts).
+ */
+export const SUPPORTED_SCHED_VERSIONS: ReadonlySet<string> = new Set(Object.values(SCHED_VERSIONS));
 
 export interface Outcome {
   card: Card;
@@ -284,8 +311,8 @@ export function nextStates(card: Card, ctx: SchedContext, revlogs: readonly Revl
   const w = normalizeWeights(conf.fsrsParams);
   const shortTermAllowed = fsrsAllowShortTerm(ctx.scheduler, conf.fsrsParams);
   const retention = conf.desiredRetention;
-  const elapsed = elapsedDays(card, ctx);
-  const rand = seededRandom(ctx.fuzzSeed ?? card.uid ?? card.id, card.reps);
+  const elapsed = ctx.elapsedDays ?? elapsedDays(card, ctx);
+  const rand = seededRandom(ctx.fuzzSeed ?? card.uid ?? card.id, ctx.seedReps ?? card.reps);
   // The SM-2 fallback derives state with the config's historical retention, as Anki does
   // (`set_memory_state` passes `historical_retention`, default 0.9) — not desired
   // retention, which only drives the intervals below. Older stored configs lack the field.
