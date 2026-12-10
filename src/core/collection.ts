@@ -1405,7 +1405,7 @@ export class Collection {
             fuzzSeed: sched.fuzzSeed ?? card.uid,
             baseMemoryState: baseMemoryState ? CLONE(baseMemoryState) : null,
           },
-          result: { card: CLONE(finalCard), revlog: CLONE(revlog) },
+          result: { card: CLONE(finalCard), revlog: CLONE(revlog), leech: outcome.leech },
           delivery: 'pending',
         });
       },
