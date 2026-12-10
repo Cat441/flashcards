@@ -11,7 +11,9 @@ Anki is a trademark of Ankitects Pty Ltd. This is an independent project and is 
 The app runs locally from static hosting: your collection lives in IndexedDB in your
 browser, and you import your own files. No card content ships with the app or the repository.
 Multi-user accounts and sync (Firebase Auth and Firestore) are planned; until then there is
-no sync between devices.
+no sync between devices. Firebase Auth sign-in is available when the app is configured
+with a Firebase project (see docs/firebase-auth.md); each account keeps a separate
+collection on the device.
 
 ## Features
 
@@ -83,7 +85,7 @@ remaining count, fuzz, rollover hour, learn-ahead, gesture mapping.
 
 ## Data storage and iPhone Safari
 
-The collection is stored locally in IndexedDB. This app does not currently sync or keep a server-side copy. Export backups regularly, especially before changing browsers, reinstalling the app, or clearing website data.
+The collection is stored locally in IndexedDB, in a per-account database when signed in. This app does not currently sync or keep a server-side copy. Export backups regularly, especially before changing browsers, reinstalling the app, or clearing website data.
 
 On iPhone, Safari's Intelligent Tracking Prevention can remove script-writable website data, including IndexedDB and service-worker data, after seven days of Safari use without interaction with the site. A Home Screen web app is exempt from that specific seven-day cleanup rule. Its storage is isolated from Safari's browser context, so install the app first and then use its Home Screen icon consistently.
 
@@ -141,7 +143,8 @@ Pages; adjust it if you deploy under a different path.
 
 The app runs local-only from static hosting: when no backend serves the app, the `/api` calls
 fail gracefully, and study, import, and review history work entirely from IndexedDB. Sync
-between devices is not implemented yet; Firebase Auth and Firestore sync are planned.
+between devices is not implemented yet; Firestore sync is planned. Firebase Auth sign-in is
+available when the app is configured (docs/firebase-auth.md).
 
 The `worker/` directory still holds the upstream Cloudflare Worker (Access JWT check, D1
 content API, UserState Durable Object). This fork does not deploy it, and it is slated for
@@ -160,7 +163,8 @@ app.
 
 ## Not implemented
 
-- Sync between devices. There is no sync yet; Firebase Auth and Firestore sync are planned.
+- Sync between devices. There is no sync yet; Firestore sync is planned. Firebase Auth
+  sign-in (per-account collections on one device) is available when the app is configured.
   Sync with AnkiWeb is also not implemented.
 - Syncing media files. Images and audio from `.apkg` imports stay in the browser that imported them.
 - Exporting `.apkg` packages. Export is JSON or tab-separated text.

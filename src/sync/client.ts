@@ -21,11 +21,27 @@ export class SyncClient {
   private running: Promise<void> | null = null;
   private again = false;
   private listeners = new Set<() => void>();
+  /**
+   * Bumped by stop(); an in-flight run whose generation no longer matches
+   * discards its results instead of applying them (design §12 step 3).
+   */
+  private generation = 0;
 
   constructor(
     private col: Collection,
     private transport: Transport,
   ) {}
+
+  /**
+   * Stops any in-flight run: its acks and pulled rows are discarded, never
+   * applied to another account's collection. The client is not reused after
+   * this; the account session creates a fresh one per account.
+   */
+  stop() {
+    this.generation++;
+    this.again = false;
+    this.set({ state: 'disabled' });
+  }
 
   onChange(fn: () => void) {
     this.listeners.add(fn);
@@ -54,6 +70,7 @@ export class SyncClient {
   }
 
   private async run() {
+    const generation = this.generation;
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       this.set({ state: 'offline' });
       return;
@@ -67,14 +84,20 @@ export class SyncClient {
           since: this.col.syncState.cursor,
           changes: pending.map(({ store, id, changedAt, data }) => ({ store, id, changedAt, data }) as SyncRow),
         });
+        // Signed out (or switched account) while the request was in flight:
+        // the response belongs to the old account. Discard it entirely.
+        if (generation !== this.generation) return;
         this.col.markPushed(pending);
         this.col.applyRemote(res.rows);
         this.col.saveSyncState({ cursor: res.cursor });
         if (!res.more && (pending.length < MAX_PUSH || this.col.syncJournal.size === 0)) break;
       }
+      if (generation !== this.generation) return;
       await this.col.flush();
+      if (generation !== this.generation) return;
       this.set({ state: 'idle', lastSync: Date.now() });
     } catch (e) {
+      if (generation !== this.generation) return;
       if (e instanceof AuthRequiredError) this.set({ state: 'auth', message: e.message });
       else if (e instanceof TypeError) this.set({ state: 'offline', message: e.message });
       else this.set({ state: 'error', message: (e as Error).message });

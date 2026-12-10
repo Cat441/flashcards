@@ -1,19 +1,41 @@
 import { useEffect, useState } from 'preact/hooks';
-import { col, toast } from './state';
-import { AuthRequiredError, SyncClient, httpTransport, loadServerContent, serverIdentity, type SyncStatus } from '../sync/client';
+import { col, session, syncClient } from './session';
+import { toast } from './state';
+import { AuthRequiredError, loadServerContent, serverIdentity, type SyncStatus } from '../sync/client';
 
-export const syncClient = new SyncClient(col, httpTransport);
+/**
+ * The current account's sync client. A live binding owned by the account
+ * session (src/ui/session.ts): every sign-in/out replaces it, and the old
+ * client's in-flight runs are stopped before the swap.
+ */
+export { syncClient };
 
 export function useSyncStatus(): SyncStatus {
   const [s, set] = useState(syncClient.status);
   useEffect(() => {
-    const off = syncClient.onChange(() => set(syncClient.status));
-    return () => void off();
+    let off = syncClient.onChange(() => set(syncClient.status));
+    const offSession = session.onChange(() => {
+      off();
+      off = syncClient.onChange(() => set(syncClient.status));
+      set(syncClient.status);
+    });
+    return () => {
+      off();
+      offSession();
+    };
   }, []);
   return s;
 }
 
 let started = false;
+let timer: ReturnType<typeof setTimeout> | undefined;
+let interval: ReturnType<typeof setInterval> | undefined;
+let offCol: (() => void) | undefined;
+
+const onOnline = () => void syncClient.sync();
+const onVisible = () => {
+  if (document.visibilityState === 'visible') void syncClient.sync();
+};
 
 /** Connects to the Worker API when the app is served by it: pull state, load D1 content, keep syncing. */
 export async function startServerSync() {
@@ -38,17 +60,30 @@ export async function startServerSync() {
   }
   await syncClient.sync();
 
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  col.subscribe(() => {
+  offCol = col.subscribe(() => {
     if (!col.syncJournal.size) return;
     clearTimeout(timer);
     timer = setTimeout(() => void syncClient.sync(), 4000);
   });
-  setInterval(() => void syncClient.sync(), 60_000);
-  window.addEventListener('online', () => void syncClient.sync());
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') void syncClient.sync();
-  });
+  interval = setInterval(() => void syncClient.sync(), 60_000);
+  window.addEventListener('online', onOnline);
+  document.addEventListener('visibilitychange', onVisible);
+}
+
+/**
+ * Stops the Worker sync timers and listeners (e.g. on sign-out, before the
+ * next account's collection opens). The sync client itself is stopped by
+ * the account session teardown, not here.
+ */
+export function stopServerSync() {
+  if (!started) return;
+  started = false;
+  clearTimeout(timer);
+  clearInterval(interval);
+  offCol?.();
+  offCol = undefined;
+  window.removeEventListener('online', onOnline);
+  document.removeEventListener('visibilitychange', onVisible);
 }
 
 export async function reloadServerContent() {

@@ -4,12 +4,15 @@ import './styles.css';
 import { App } from './ui/App';
 import { applyTheme, col, navigate, refreshStorageStatus, toast } from './ui/state';
 import { flushErrorMessage } from './core/storage';
-import { startServerSync } from './ui/sync';
+import { initSession, session } from './ui/session';
+import { startServerSync, stopServerSync } from './ui/sync';
 
 async function start() {
   const root = document.getElementById('app')!;
   try {
-    await col.load();
+    // Opens the restored account's collection, the local-only collection,
+    // or the sign-in screen (issue #33). Replaces the old bare col.load().
+    await initSession();
   } catch (e) {
     root.innerHTML = `<div class="empty-state"><h2>Could not open storage</h2><p>${String(e)}</p></div>`;
     return;
@@ -31,12 +34,21 @@ async function start() {
   });
   // A failed flush keeps its data queued for retry (see Collection.flush),
   // but the user must hear about it: surface it here instead of letting it
-  // fail silently or as an unhandled rejection.
-  col.onFlushError((err) => {
-    // Keep the toast concise, but retain the underlying IndexedDB exception
-    // in the browser console so storage failures can be diagnosed accurately.
-    console.error('[Flashcards] IndexedDB flush failed; changes remain queued for retry.', err);
-    toast(flushErrorMessage(err), { label: 'Settings', run: () => navigate('settings') });
+  // fail silently or as an unhandled rejection. Re-attached on every
+  // account switch, since the collection (and its listeners) is replaced.
+  const attachFlushErrorHandler = () => {
+    col.onFlushError((err) => {
+      // Keep the toast concise, but retain the underlying IndexedDB exception
+      // in the browser console so storage failures can be diagnosed accurately.
+      console.error('[Flashcards] IndexedDB flush failed; changes remain queued for retry.', err);
+      toast(flushErrorMessage(err), { label: 'Settings', run: () => navigate('settings') });
+    });
+  };
+  attachFlushErrorHandler();
+  session.onChange(() => {
+    attachFlushErrorHandler();
+    stopServerSync();
+    if (session.status === 'local' || session.status === 'signed-in') void startServerSync();
   });
   // Flush pending writes when the page is hidden (e.g. app switched on iOS).
   // Failures are reported via onFlushError above; swallow the rejection so
@@ -49,7 +61,7 @@ async function start() {
   // pressure. Safari's seven-day inactivity cleanup is a separate policy;
   // iPhone users should install and use the Home Screen web app.
   void refreshStorageStatus();
-  void startServerSync();
+  if (session.status === 'local' || session.status === 'signed-in') void startServerSync();
 }
 
 void start();

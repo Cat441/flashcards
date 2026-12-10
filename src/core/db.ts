@@ -9,6 +9,11 @@ export interface Persistence {
   /** Atomically clears every store and replaces it with the supplied rows. */
   replaceAll(puts: Map<StoreName, Map<IDBValidKey, unknown>>): Promise<void>;
   clear(): Promise<void>;
+  /**
+   * Releases the underlying connection. A closed persistence must not be
+   * reused; the account session creates a fresh one per account (issue #33).
+   */
+  close?(): Promise<void>;
 }
 
 export class IdbPersistence implements Persistence {
@@ -76,6 +81,11 @@ export class IdbPersistence implements Persistence {
     const tx = db.transaction([...STORES], 'readwrite');
     for (const s of STORES) void tx.objectStore(s).clear();
     await tx.done;
+  }
+
+  async close() {
+    const db = await this.db;
+    db.close();
   }
 }
 

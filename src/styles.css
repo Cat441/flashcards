@@ -105,7 +105,7 @@ a { color: var(--accent); }
 .text-btn { border: 0; background: none; color: var(--accent); font-size: 16px; padding: 8px 6px; cursor: pointer; white-space: nowrap; }
 .text-btn:disabled { opacity: .4; }
 
-input[type='text'], input[type='search'], input[type='number'], select, textarea {
+input[type='text'], input[type='search'], input[type='number'], input[type='email'], input[type='password'], select, textarea {
   width: 100%; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line);
   background: var(--bg-elev); min-height: 44px; outline: none;
 }

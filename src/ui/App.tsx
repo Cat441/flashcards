@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'preact/hooks';
-import { useRoute, useToast, applyTheme, col, navigate, toast, useStorageStatus } from './state';
+import { useRoute, useToast, applyTheme, col, navigate, toast, useSession, useStorageStatus } from './state';
 import { Icon } from './components';
+import { AuthScreen } from './Auth';
 import { DeckList } from './DeckList';
 import { Study } from './Study';
 import { Browse, SearchHelp } from './Browse';
@@ -23,9 +24,14 @@ const TABS = [
 
 export function App() {
   const route = useRoute();
+  const snap = useSession();
   const [toastState, closeToast] = useToast();
   const { status: storageStatus, dismissed: storageDismissed, dismiss: dismissStorage } = useStorageStatus();
   const [head, a, b] = route.path;
+  // While signed out (Firebase configured, no account) the app shows only
+  // the sign-in screen: no deck UI, so the previous account's data can
+  // never leak into view (issue #33).
+  const inCollection = snap.status === 'local' || snap.status === 'signed-in';
   // Bumped to replay the guided tour from Settings; Study starts it when
   // it mounts (or is already showing the deck).
   const [tourNonce, setTourNonce] = useState(0);
@@ -113,6 +119,18 @@ export function App() {
       screen = <DeckList />;
   }
   void b;
+  // The switch above builds (but does not mount) the deck UI vnode; the
+  // session gate below replaces it before render when there is no open
+  // collection, so no deck UI ever appears while signed out.
+  if (snap.status === 'loading') {
+    screen = (
+      <div class="empty-state">
+        <h2>Loading…</h2>
+      </div>
+    );
+  } else if (!inCollection) {
+    screen = <AuthScreen />;
+  }
 
   const isIOS =
     /iPad|iPhone|iPod/.test(navigator.userAgent) ||
@@ -120,12 +138,12 @@ export function App() {
   const isStandalone =
     matchMedia('(display-mode: standalone)').matches ||
     (navigator as Navigator & { standalone?: boolean }).standalone === true;
-  const showStorageWarning = storageStatus && (!storageStatus.persisted || (isIOS && !isStandalone));
+  const showStorageWarning = inCollection && storageStatus && (!storageStatus.persisted || (isIOS && !isStandalone));
   // The banner sits above the fixed study screen and covers its navbar
   // (Done, counts, undo), which the guided tour points at; it waits while
   // the tour is running and returns when the tour ends.
   const showBanner = showStorageWarning && !(head === 'study' && tourActive);
-  const hideTabs = head === 'study' || head === 'add' || head === 'edit';
+  const hideTabs = !inCollection || head === 'study' || head === 'add' || head === 'edit';
   return (
     <>
       {storageStatus && showBanner && !storageDismissed && (

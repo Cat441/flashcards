@@ -2418,6 +2418,52 @@ export class Collection {
     await this.load();
   }
 
+  /**
+   * Drops every in-memory row, index, listener, and pending flush so a
+   * signed-out account's data can never appear in another account's UI
+   * (issue #33). The database is untouched; use close() to also release
+   * the connection. The caller must flush first: dispose() does not save.
+   */
+  dispose() {
+    if (this.flushTimer) {
+      clearTimeout(this.flushTimer);
+      this.flushTimer = null;
+    }
+    this.cards.clear();
+    this.notes.clear();
+    this.notetypes.clear();
+    this.decks.clear();
+    this.configs.clear();
+    this.revlog.clear();
+    this.events.clear();
+    this.settings = CLONE(DEFAULT_SETTINGS);
+    this.mediaNames.clear();
+    this.revlogByCard.clear();
+    this.cardsByNote.clear();
+    this.cardsByDeck = null;
+    this.syncJournal.clear();
+    this.answeredIntents.clear();
+    this.undoStack = [];
+    this.op = null;
+    this.listeners.clear();
+    this.flushErrorListeners.clear();
+    this.schedVersionBlockedCards.clear();
+    this.localMeta = {};
+    this.version = 0;
+  }
+
+  /** Disposes in-memory state and closes the persistence connection. */
+  async close(): Promise<void> {
+    this.dispose();
+    await this.persistence.close?.();
+  }
+
+  /**
+   * Erases this account's local collection only. The persistence is the
+   * per-account database (issue #33), so another account's collection on
+   * the same device is untouched. Sync (issue #34) has not landed yet, so
+   * there is no server copy to re-download.
+   */
   async wipe() {
     await this.flush();
     await this.persistence.clear();
