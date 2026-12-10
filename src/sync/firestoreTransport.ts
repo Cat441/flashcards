@@ -594,20 +594,26 @@ export class FirestoreSyncClient implements SyncClientLike {
   private observeEvents(events: ReviewEvent[]): void {
     const deviceIds = new Set(events.map((event) => event.deviceId));
     for (const deviceId of deviceIds) {
-      const entry = this.state.devices[deviceId] ?? { contiguousThrough: 0, maxSeen: 0, gaps: [] };
+      const entry = this.state.devices[deviceId] ?? { contiguousThrough: 0, maxSeen: 0, gaps: [], lost: [] };
       const sequences = new Set(
         [...this.col.events.values()]
           .filter((event) => event.deviceId === deviceId)
           .map((event) => event.deviceSequence),
       );
       if (sequences.size) entry.maxSeen = Math.max(entry.maxSeen, ...sequences);
+      // A lost sequence that finally arrives leaves the lost set: it is
+      // in the log now, so contiguity no longer needs the exemption.
+      entry.lost = (entry.lost ?? []).filter((seq) => !sequences.has(seq));
+      // Lost sequences count toward contiguity (replay proceeds without
+      // them) and are never re-recorded as gaps by a later pull or sweep.
+      const effective = new Set([...sequences, ...entry.lost]);
       const previousGaps = new Map(entry.gaps.map((gap) => [gap.seq, gap.firstSeenAt]));
       let contiguous = 0;
-      while (sequences.has(contiguous + 1)) contiguous++;
+      while (effective.has(contiguous + 1)) contiguous++;
       entry.contiguousThrough = contiguous;
       entry.gaps = [];
       for (let seq = contiguous + 1; seq <= entry.maxSeen; seq++) {
-        if (!sequences.has(seq)) entry.gaps.push({ seq, firstSeenAt: previousGaps.get(seq) ?? this.now() });
+        if (!effective.has(seq)) entry.gaps.push({ seq, firstSeenAt: previousGaps.get(seq) ?? this.now() });
       }
       this.state.devices[deviceId] = entry;
     }
@@ -642,6 +648,7 @@ export class FirestoreSyncClient implements SyncClientLike {
       for (const gap of lost) {
         console.warn(`[Firestore sync] Gap for device ${deviceId} sequence ${gap.seq} declared lost after 7 days.`);
       }
+      entry.lost = [...(entry.lost ?? []), ...lost.map((g) => g.seq)];
       entry.gaps = entry.gaps.filter((g) => now - g.firstSeenAt <= GAP_LOST_AFTER_MS);
       if (!entry.gaps.length) continue;
       const docs = await backend.queryEventsByDevice(

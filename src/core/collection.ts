@@ -398,21 +398,23 @@ export class Collection {
     }
   }
 
-  private put<T extends { id: number }>(store: StoreName, value: T) {
+  private put<T extends { id: number }>(store: StoreName, value: T, opts: { preserveRev?: boolean } = {}) {
     // First local edit of a note with no established merge base: capture
     // the pre-edit snapshot as the base (§11). The base is the common
     // ancestor of this edit and any concurrent remote edit; it must be
     // taken here, because by push time only the new state survives, and a
     // push-time snapshot would make the next merge discard the local edit.
     // Skipped for remote applies (applyingRemote), for undo restores (no
-    // open transaction), and once a base exists or an edit is already
-    // pending (the base is the snapshot before the FIRST unpushed edit).
+    // open transaction), and once a base exists (the base is the snapshot
+    // before the first edit since it was established). The sync journal
+    // is deliberately NOT consulted: a note created locally journals its
+    // creation, and that entry must not block capturing the base for its
+    // first edit.
     if (store === 'notes' && !this.applyingRemote && this.op) {
       const old = this.mapFor('notes').get(value.id) as Note | undefined;
       const next = value as unknown as Note;
       if (
         old &&
-        !this.syncJournal.has(`notes:${value.id}`) &&
         !this.noteBases.has(next.uid) &&
         JSON.stringify({ fields: old.fields, tags: old.tags, notetypeId: old.notetypeId }) !==
           JSON.stringify({ fields: next.fields, tags: next.tags, notetypeId: next.notetypeId })
@@ -422,7 +424,7 @@ export class Collection {
     }
     // Record the prior row before stampIdentity can mutate a passed-in object.
     this.record(store, value.id);
-    this.stampIdentity(store, value);
+    this.stampIdentity(store, value, opts.preserveRev);
     const map = this.mapFor(store) as Map<number, T>;
     const prev = map.get(value.id);
     map.set(value.id, value);
@@ -524,7 +526,7 @@ export class Collection {
     }
   }
 
-  private stampIdentity(store: StoreName, value: { id: number }) {
+  private stampIdentity(store: StoreName, value: { id: number }, preserveRev = false) {
     const v = value as unknown as Record<string, unknown>;
     if (store === 'revlog') {
       if (typeof v.eventId !== 'string' || !v.eventId) v.eventId = `legacy-${value.id}`;
@@ -535,7 +537,7 @@ export class Collection {
     if (v.v === undefined) v.v = SCHEMA_VERSION;
     if (v.rev === undefined) {
       v.rev = 1;
-    } else {
+    } else if (!preserveRev) {
       const prev = this.mapFor(store).get(value.id) as { rev?: number } | undefined;
       if (prev !== undefined && prev.rev !== undefined && prev.rev === v.rev) v.rev = prev.rev + 1;
     }
@@ -1326,7 +1328,11 @@ export class Collection {
         if (!(this.cardsByNote.get(card.noteId)?.length)) this.remove('notes', card.noteId);
         updated++;
       } else if (JSON.stringify(replay.card) !== JSON.stringify(card)) {
-        this.put('cards', replay.card);
+        // The replay rev is deterministic from the event log; a re-pull
+        // that replays the same log must not bump it. Without preserveRev,
+        // stampIdentity would bump on every re-pull (incoming rev == stored
+        // rev) and the rev would oscillate instead of converging.
+        this.put('cards', replay.card, { preserveRev: true });
         updated++;
       }
       const existingByEventId = new Map([...this.revlog.values()].map((row) => [row.eventId, row]));

@@ -262,7 +262,8 @@ async function answer(device: Device, rating: 1 | 2 | 3 | 4) {
  * before comparing derived state.
  */
 function refresh(device: Device) {
-  device.card = device.col.cards.get(device.card.id)!;
+  const current = device.col.cards.get(device.card.id);
+  if (current) device.card = current;
 }
 
 /* ------------------------------------------------------------------ */

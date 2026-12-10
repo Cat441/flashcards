@@ -58,6 +58,12 @@ export interface DeviceVectorEntry {
   contiguousThrough: number;
   maxSeen: number;
   gaps: { seq: number; firstSeenAt: number }[];
+  /**
+   * Sequences declared lost after 7 days (§4.3). Replay proceeds without
+   * them, and later pulls must not re-record them as fresh gaps: a lost
+   * sequence counts toward contiguity until it actually arrives.
+   */
+  lost: number[];
 }
 
 /** The last event included in a counter doc, in canonical order. */
@@ -140,7 +146,12 @@ export function loadFirestoreSyncState(raw: unknown): FirestoreSyncState {
     ...base,
     ...state,
     cursors: { ...base.cursors, ...(state.cursors ?? {}) },
-    devices: state.devices ?? {},
+    devices: Object.fromEntries(
+      Object.entries(state.devices ?? {}).map(([deviceId, entry]) => [
+        deviceId,
+        { contiguousThrough: entry.contiguousThrough ?? 0, maxSeen: entry.maxSeen ?? 0, gaps: entry.gaps ?? [], lost: entry.lost ?? [] },
+      ]),
+    ),
     noteBasesPendingAdvance: state.noteBasesPendingAdvance ?? {},
     tombstones: state.tombstones ?? {},
     quarantinedEventIds: state.quarantinedEventIds ?? [],
