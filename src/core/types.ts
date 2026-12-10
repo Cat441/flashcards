@@ -270,6 +270,17 @@ export interface ReviewEvent {
     baseMemoryState?: { stability: number; difficulty: number } | null;
     /** Version-1 compatibility; converted to baseMemoryState during collection load. */
     revlogs?: Revlog[];
+    /**
+     * Scheduler implementation that produced this event, e.g.
+     * "fsrs-6/candidate-1" (FIREBASE_SYNC_DESIGN.md §6.4). Replay refuses
+     * events from versions outside SUPPORTED_SCHED_VERSIONS. Optional on
+     * events written before pinning; the migration fills it from `scheduler`.
+     */
+    schedVersion?: string;
+    /** Elapsed days used for this computation — pinned, never recomputed (§6.4). */
+    elapsedDays?: number;
+    /** Reps at answer time — the fuzz-seed input, pinned (§6.4). */
+    seedReps?: number;
   } | null;
   manual?:
     | { action: 'forget'; resetCounts: boolean; newPosition: number }
@@ -280,6 +291,8 @@ export interface ReviewEvent {
     revlog?: Revlog;
     /** Whether this review crossed the configured leech threshold. */
     leech?: boolean;
+    /** The scheduler version that produced this cached result (§6.4). */
+    schedVersion?: string;
   };
   delivery: 'pending' | 'acked';
 }
