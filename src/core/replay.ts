@@ -1,0 +1,212 @@
+import { difficultyShifted } from './fsrs';
+import { nextStates } from './scheduler';
+import { CardState, RevlogType, type Card, type ReviewEvent, type Revlog } from './types';
+
+const SCHEDULING_FIELDS = [
+  'state',
+  'due',
+  'ivl',
+  'ease',
+  'reps',
+  'lapses',
+  'step',
+  'stability',
+  'difficulty',
+  'lastReview',
+  'suspended',
+  'buried',
+  'buriedDay',
+  'flag',
+] as const;
+
+export interface ReplayResult {
+  card: Card;
+  /** One row per unique event, in deterministic replay order. */
+  revlogs: Revlog[];
+  eventIds: string[];
+}
+
+export class ReplayBaseConflictError extends Error {
+  constructor(cardUid: string, baseRev: number) {
+    super(`Review events for card ${cardUid} disagree about their base state at revision ${baseRev}.`);
+    this.name = 'ReplayBaseConflictError';
+  }
+}
+
+function sameSchedulingState(a: Card, b: Card): boolean {
+  return SCHEDULING_FIELDS.every((field) => a[field] === b[field]);
+}
+
+function applySnapshot(local: Card, snapshot: Card, homeDeckId: number): Card {
+  const next = { ...local, deckId: homeDeckId, mod: snapshot.mod };
+  for (const field of SCHEDULING_FIELDS) {
+    (next as unknown as Record<string, unknown>)[field] = snapshot[field];
+  }
+  delete next.odid;
+  delete next.odue;
+  return next;
+}
+
+function compareEvents(a: ReviewEvent, b: ReviewEvent): number {
+  return (
+    a.occurredAt - b.occurredAt ||
+    a.deviceId.localeCompare(b.deviceId) ||
+    a.eventId.localeCompare(b.eventId)
+  );
+}
+
+function sameEventPayload(a: ReviewEvent, b: ReviewEvent): boolean {
+  const stripDelivery = (event: ReviewEvent) => {
+    const { delivery: _delivery, ...payload } = event;
+    return payload;
+  };
+  return JSON.stringify(stripDelivery(a)) === JSON.stringify(stripDelivery(b));
+}
+
+function manualResult(card: Card, event: ReviewEvent): Card {
+  const manual = event.manual;
+  if (!manual) throw new Error(`Manual event ${event.eventId} has no operation.`);
+  switch (manual.action) {
+    case 'forget':
+      return {
+        ...card,
+        state: CardState.New,
+        due: manual.newPosition,
+        ivl: 0,
+        ease: 0,
+        step: 0,
+        stability: undefined,
+        difficulty: undefined,
+        lastReview: undefined,
+        reps: manual.resetCounts ? 0 : card.reps,
+        lapses: manual.resetCounts ? 0 : card.lapses,
+        mod: event.occurredAt,
+      };
+    case 'setDueDate':
+      return {
+        ...card,
+        state: CardState.Review,
+        due: manual.dueDay,
+        ivl: manual.interval,
+        ease: manual.ease,
+        step: 0,
+        mod: event.occurredAt,
+      };
+  }
+}
+
+function recomputeReview(card: Card, event: ReviewEvent): { card: Card; revlog: Revlog } {
+  const sched = event.sched;
+  if (!sched || event.rating < 1 || event.rating > 4) {
+    throw new Error(`Review event ${event.eventId} has invalid scheduler inputs.`);
+  }
+  const outcome = nextStates(
+    card,
+    {
+      now: sched.now,
+      today: sched.today,
+      rolloverHour: sched.rolloverHour,
+      conf: sched.conf,
+      scheduler: sched.scheduler,
+      fuzz: sched.fuzz,
+      fuzzSeed: sched.fuzzSeed,
+    },
+    sched.revlogs,
+  )[event.rating];
+  const next = { ...outcome.card };
+  if (outcome.leech && sched.conf.leechAction === 'suspend') next.suspended = true;
+
+  const template = event.result.revlog;
+  const factor =
+    sched.scheduler === 'fsrs' && next.difficulty !== undefined
+      ? Math.round(difficultyShifted(next.difficulty) * 1000)
+      : Math.round((next.ease || 0) * 1000);
+  const revlog: Revlog = {
+    ...template,
+    occurredAt: event.occurredAt,
+    eventId: event.eventId,
+    deviceId: event.deviceId,
+    deviceSequence: event.deviceSequence,
+    ease: event.rating,
+    ivl: outcome.revlogIvl,
+    lastIvl: outcome.lastIvl,
+    factor,
+    time: event.timeMs,
+    type: template.type === RevlogType.Filtered ? RevlogType.Filtered : outcome.revlogType,
+    stability: next.stability,
+    difficulty: next.difficulty,
+  };
+  return { card: next, revlog };
+}
+
+/**
+ * Rebuilds one card's scheduling state from its event history.
+ *
+ * The earliest base revision supplies the agreed starting snapshot. Events
+ * are then ordered by (occurredAt, deviceId, eventId). A cached result is
+ * accepted only when both its base revision and scheduling state match the
+ * current replay head; stale concurrent results are recomputed from intent.
+ */
+export function replayReviewEvents(
+  localCard: Card,
+  input: readonly ReviewEvent[],
+  homeDeckId: number,
+): ReplayResult {
+  const unique = new Map<string, ReviewEvent>();
+  for (const event of input) {
+    if (event.cardUid !== localCard.uid) continue;
+    const prior = unique.get(event.eventId);
+    if (prior && !sameEventPayload(prior, event)) {
+      throw new Error(`Conflicting payloads share review event ID ${event.eventId}.`);
+    }
+    if (!prior) unique.set(event.eventId, event);
+  }
+  const events = [...unique.values()].sort(compareEvents);
+  if (!events.length) return { card: localCard, revlogs: [], eventIds: [] };
+
+  const minBaseRev = Math.min(...events.map((event) => event.baseRev));
+  const baseCandidates = events
+    .filter((event) => event.baseRev === minBaseRev)
+    .sort((a, b) => a.deviceId.localeCompare(b.deviceId) || a.eventId.localeCompare(b.eventId));
+  const baseline = baseCandidates[0].baseState;
+  if (baseCandidates.some((event) => !sameSchedulingState(event.baseState, baseline))) {
+    throw new ReplayBaseConflictError(localCard.uid, minBaseRev);
+  }
+
+  let card = applySnapshot(localCard, baseline, homeDeckId);
+  card.rev = minBaseRev;
+  const revlogs: Revlog[] = [];
+
+  for (const event of events) {
+    const previous = card;
+    const baseMatches = event.baseRev === previous.rev && sameSchedulingState(previous, event.baseState);
+    let next: Card;
+    let revlog: Revlog;
+
+    if (baseMatches) {
+      next = applySnapshot(previous, event.result.card, homeDeckId);
+      revlog = { ...event.result.revlog };
+    } else if (event.kind === 'review') {
+      const recomputed = recomputeReview(previous, event);
+      next = recomputed.card;
+      revlog = recomputed.revlog;
+    } else {
+      next = manualResult(previous, event);
+      revlog = { ...event.result.revlog };
+    }
+
+    next.rev = previous.rev + 1;
+    next.mod = event.occurredAt;
+    revlog.id = event.result.revlog.id;
+    revlog.cardId = localCard.id;
+    revlog.occurredAt = event.occurredAt;
+    revlog.eventId = event.eventId;
+    revlog.deviceId = event.deviceId;
+    revlog.deviceSequence = event.deviceSequence;
+    revlog.v = event.result.revlog.v;
+    card = next;
+    revlogs.push(revlog);
+  }
+
+  return { card, revlogs, eventIds: events.map((event) => event.eventId) };
+}
