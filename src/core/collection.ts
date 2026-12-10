@@ -799,7 +799,7 @@ export class Collection {
       }
       if (
         (event.kind === 'review' &&
-          (!event.sched || event.rating < 1 || event.rating > 4 || !event.result.revlog)) ||
+          (!event.sched || !Object.prototype.hasOwnProperty.call(event.sched, 'baseMemoryState') || event.rating < 1 || event.rating > 4 || !event.result.revlog)) ||
         (event.kind === 'manual' && (!event.manual || event.rating !== 0)) ||
         (event.kind === 'manual' && !['forget', 'setDueDate', 'patch'].includes(event.manual!.action)) ||
         (event.kind === 'review' && !['fsrs', 'sm2'].includes(event.sched!.scheduler)) ||
