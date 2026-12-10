@@ -79,6 +79,14 @@ and a period.
 **Settings**: theme (system / light / dark), card font size, scheduler, button intervals,
 remaining count, fuzz, rollover hour, learn-ahead, gesture mapping.
 
+## Data storage and iPhone Safari
+
+The collection is stored locally in IndexedDB. This app does not currently sync or keep a server-side copy. Export backups regularly, especially before changing browsers, reinstalling the app, or clearing website data.
+
+On iPhone, Safari's Intelligent Tracking Prevention can remove script-writable website data, including IndexedDB and service-worker data, after seven days of Safari use without interaction with the site. A Home Screen web app is exempt from that specific seven-day cleanup rule. Its storage is isolated from Safari's browser context, so install the app first and then use its Home Screen icon consistently.
+
+See [iOS Safari storage and backup guidance](docs/ios-storage.md) for the installation steps, storage behavior, and backup precautions.
+
 ## Import and export
 
 | Format | Notes |
