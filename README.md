@@ -154,13 +154,6 @@ removal once Firebase sync lands.
 
 The roadmap lives on the [project board](https://github.com/users/stevenfarless/projects/4): phases, milestones, and issues for Simple mode, import parity, export, sync, and release readiness.
 
-## The local card store
-
-This repository also holds the tooling for a private SQLite card store (`schema.sql`,
-`load_cards.py`). The data itself (`anki.db`, `cards/`) is gitignored and is never committed or
-bundled into the build. Rebuild it with `python3 load_cards.py`, then import `anki.db` in the
-app.
-
 ## Not implemented
 
 - Sync between devices. There is no sync yet; Firestore sync is planned. Firebase Auth
