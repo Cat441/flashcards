@@ -127,6 +127,7 @@ export function memoryFromRevlog(
   rolloverHour: number,
 ): MemoryState | null {
   if (!revlogs.length) return null;
+  const timestamp = (entry: Revlog) => entry.occurredAt ?? entry.id;
   const ordered = orderByDeviceStream(revlogs);
   let firstLearning = -1;
   let firstInterday = -1;
