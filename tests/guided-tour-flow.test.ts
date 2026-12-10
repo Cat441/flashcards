@@ -286,7 +286,7 @@ describe('Study tour integration', () => {
     await tick();
     await tick();
     expect(bubbleTitle()).toBe(TOUR_STEPS[2].title);
-    expect(container.querySelectorAll('.rate-btn').length).toBe(4);
+    expect(container.querySelectorAll('.grade-btn').length).toBe(4);
     clickDot(0);
     await tick();
     await tick();

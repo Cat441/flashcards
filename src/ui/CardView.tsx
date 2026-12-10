@@ -5,7 +5,11 @@ import { col, isDark } from './state';
 
 const BASE_CSS = `
 :host { display: block; }
-.card { min-height: 100%; padding: 22px 18px 40px; zoom: var(--card-scale, 1); overflow-wrap: anywhere; }
+/* border-box: min-height:100% fills the host exactly. With content-box
+   the 62px of vertical padding sat on top of the 100%, so the host
+   always reported 62px of phantom scroll and a short card could be
+   dragged 62px instead of grading. */
+.card { min-height: 100%; padding: 22px 18px 40px; box-sizing: border-box; zoom: var(--card-scale, 1); overflow-wrap: anywhere; }
 .card img { max-width: 100%; height: auto; }
 .card hr#answer { border: 0; border-top: 1px solid #8884; margin: 18px 0; }
 .card pre, .card code { white-space: pre-wrap; }
@@ -32,12 +36,16 @@ async function mediaUrl(name: string): Promise<string | undefined> {
   return url;
 }
 
-function soundTags(html: string): string {
-  return html.replace(/\[sound:([^\]]+)\]/g, (_m, f: string) => `<audio controls preload="none" src="${f.replace(/"/g, '&quot;')}"></audio>`);
+function soundTags(html: string, withControls: boolean): string {
+  return html.replace(
+    /\[sound:([^\]]+)\]/g,
+    (_m, f: string) =>
+      `<audio${withControls ? ' controls' : ''} preload="none" src="${f.replace(/"/g, '&quot;')}"></audio>`,
+  );
 }
 
-export function sanitize(html: string): string {
-  return DOMPurify.sanitize(soundTags(html), {
+export function sanitize(html: string, opts?: { audioControls?: boolean }): string {
+  return DOMPurify.sanitize(soundTags(html, opts?.audioControls !== false), {
     ADD_TAGS: ['audio', 'source', 'details', 'summary', 'ruby', 'rb', 'rt'],
     ADD_ATTR: ['controls', 'preload', 'data-cloze', 'target'],
     FORBID_TAGS: ['script', 'iframe', 'object', 'embed', 'form', 'input', 'style', 'link', 'meta'],
@@ -45,7 +53,17 @@ export function sanitize(html: string): string {
 }
 
 /** Renders card HTML in a shadow root so note type CSS cannot leak into the app. */
-export function CardView(props: { html: string; css: string; className?: string; autoplay?: boolean }) {
+export function CardView(props: {
+  html: string;
+  css: string;
+  className?: string;
+  autoplay?: boolean;
+  /**
+   * Whether [sound:] tags render a native audio control. True everywhere
+   * except the study card, where the Listen button is the only control.
+   */
+  audioControls?: boolean;
+}) {
   const host = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const el = host.current;
@@ -66,7 +84,7 @@ export function CardView(props: { html: string; css: string; className?: string;
     root.appendChild(style);
     const card = document.createElement('div');
     card.className = `card ${dark ? 'nightMode night_mode' : ''} ${props.className ?? ''}`;
-    card.innerHTML = sanitize(props.html);
+    card.innerHTML = sanitize(props.html, { audioControls: props.audioControls });
     root.appendChild(card);
     root.querySelectorAll('a[href]').forEach((a) => {
       a.setAttribute('target', '_blank');
@@ -86,21 +104,33 @@ export function CardView(props: { html: string; css: string; className?: string;
     });
     if (props.autoplay && firstAudio) {
       const a = firstAudio as HTMLAudioElement;
-      setTimeout(() => !cancelled && a.play().catch(() => undefined), 50);
+      // play() returns a promise in browsers but undefined in jsdom;
+      // either way a failure to play must never throw here.
+      setTimeout(() => {
+        if (cancelled) return;
+        const p = a.play();
+        if (p && typeof p.catch === 'function') p.catch(() => undefined);
+      }, 50);
     }
     return () => {
       cancelled = true;
     };
-  }, [props.html, props.css, props.className, props.autoplay]);
+  }, [props.html, props.css, props.className, props.autoplay, props.audioControls]);
   return <div ref={host} class="card-host" />;
 }
 
-/** Plays the first audio element on the card again. */
-export function replayAudio(container: HTMLElement | null) {
-  const host = container?.querySelector('.card-host') as HTMLElement | null;
+/**
+ * Plays the first audio element on the given face of the card again.
+ * `face` 0 is the front, 1 the back; the study card renders both faces,
+ * so the caller picks the visible one.
+ */
+export function replayAudio(container: HTMLElement | null, face = 0) {
+  const hosts = container?.querySelectorAll('.card-host');
+  const host = hosts?.[face] as HTMLElement | undefined;
   const audio = host?.shadowRoot?.querySelector('audio');
   if (audio) {
     audio.currentTime = 0;
-    void audio.play().catch(() => undefined);
+    const p = audio.play();
+    if (p && typeof p.catch === 'function') p.catch(() => undefined);
   }
 }

@@ -239,18 +239,26 @@ export function SettingsScreen(props: { onShowTutorial: () => void }) {
         <AccountGroup />
         <StorageGroup />
 
-        {s.simpleMode && defConf && (
+        {defConf && (
           <>
             <div class="group-title">Study</div>
             <div class="group">
-              <NumberRow
-                label="New cards per day"
-                sub={`About ${defConf.newPerDay * 10} reviews a day. Applies to the Default preset.`}
-                value={defConf.newPerDay}
-                min={0}
-                max={100}
-                onChange={(newPerDay) => col.saveConfig({ ...defConf, newPerDay })}
+              <SwitchRow
+                label="Play audio automatically"
+                sub="Speak each card as it appears."
+                checked={s.autoplayAudio ?? false}
+                onChange={(autoplayAudio) => set({ autoplayAudio })}
               />
+              {s.simpleMode && (
+                <NumberRow
+                  label="New cards per day"
+                  sub={`About ${defConf.newPerDay * 10} reviews a day. Applies to the Default preset.`}
+                  value={defConf.newPerDay}
+                  min={0}
+                  max={100}
+                  onChange={(newPerDay) => col.saveConfig({ ...defConf, newPerDay })}
+                />
+              )}
             </div>
           </>
         )}
@@ -389,7 +397,7 @@ export function SettingsScreen(props: { onShowTutorial: () => void }) {
 
 export function ShortcutsHelp() {
   const rows: [string, string][] = [
-    ['Space / Enter', 'Show answer, then Good'],
+    ['Space / Enter', 'Show answer'],
     ['1 2 3 4', 'Again / Hard / Good / Easy'],
     ['u, z, Ctrl+Z', 'Undo'],
     ['e', 'Edit note'],

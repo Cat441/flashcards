@@ -357,6 +357,11 @@ export interface Settings {
   /** First-use tutorial has been shown (or skipped). */
   tutorialSeen: boolean;
   /**
+   * Speak each card as it appears (speech synthesis, Spanish cards only).
+   * Off by default; the Listen button on the card speaks on demand.
+   */
+  autoplayAudio: boolean;
+  /**
    * Simple mode: the settings surface shows only the essentials (new cards per
    * day, appearance, import/export) and hides the advanced sections behind one
    * Advanced switch. On by default for everyone, including existing profiles;

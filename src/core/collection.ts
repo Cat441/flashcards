@@ -51,6 +51,7 @@ export const DEFAULT_SETTINGS: Settings = {
   newIgnoresReviewLimit: false,
   tutorialSeen: false,
   simpleMode: true,
+  autoplayAudio: false,
 };
 
 export interface Counts {
@@ -72,6 +73,8 @@ export interface DeckNode {
 export interface StudySession {
   deckId: number;
   answered: number;
+  /** Graded Good or Easy: recalled, for the finished-state stats. */
+  recalled: number;
   sinceNew: number;
   lastCardId?: number;
   /** Preview-mode (non-rescheduling filtered deck) cards held back until the timestamp. */
@@ -1878,7 +1881,7 @@ export class Collection {
   startSession(deckId: number): StudySession {
     this.checkDayRollover();
     this.saveSettings({ currentDeckId: deckId });
-    return { deckId, answered: 0, sinceNew: 0, previewHold: new Map(), startedAt: this.clock() };
+    return { deckId, answered: 0, recalled: 0, sinceNew: 0, previewHold: new Map(), startedAt: this.clock() };
   }
 
   nextCard(session: StudySession): NextCard {
@@ -2018,6 +2021,7 @@ export class Collection {
         const deck = this.decks.get(card.deckId);
         if (session) {
           session.answered++;
+          if (rating >= 3) session.recalled++;
           session.sinceNew = card.state === CardState.New ? 0 : session.sinceNew + 1;
           session.lastCardId = card.id;
         }

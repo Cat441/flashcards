@@ -170,8 +170,8 @@ a { color: var(--accent); }
   -webkit-tap-highlight-color: transparent; touch-action: manipulation;
 }
 .btn:disabled { opacity: .45; cursor: default; }
-.btn:active, .icon-btn:active, .text-btn:active, .rate-btn:active, .chip:active, .nav-add:active, .side-item:active, .side-deck:active, .primary-btn:active, .secondary-btn:active, .menu-btn:active, .deck-study:active { transform: scale(.97); }
-button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible, .deck-row:focus-visible {
+.btn:active, .icon-btn:active, .text-btn:active, .chip:active, .nav-add:active, .side-item:active, .side-deck:active, .primary-btn:active, .secondary-btn:active, .menu-btn:active, .deck-study:active { transform: scale(.97); }
+button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible, .deck-row:focus-visible, .study-card:focus-visible {
   outline: 3px solid color-mix(in srgb, var(--accent) 55%, transparent);
   outline-offset: 2px;
 }
@@ -367,28 +367,124 @@ label.field > span { display: block; font-size: 13px; color: var(--fg-muted); ma
 .empty-state h2 { color: var(--fg); font-size: 20px; margin: 0 0 8px; }
 .empty-state p { margin: 0 0 18px; line-height: 1.5; }
 
-/* ---------- study ---------- */
-.study { position: fixed; inset: 0; display: flex; flex-direction: column; background: var(--bg-elev); z-index: 30; }
-.study .navbar { background: var(--bg-elev); border-bottom-color: var(--sep); }
-.study-counts { display: flex; gap: 12px; justify-content: center; font-variant-numeric: tabular-nums; font-size: 16px; }
-.study-counts .cur { text-decoration: underline; text-underline-offset: 4px; text-decoration-thickness: 2px; }
-.card-area { flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch; position: relative; touch-action: pan-y; }
-.card-host { display: block; min-height: 100%; }
-.answer-bar { padding: 8px 10px calc(10px + var(--safe-bottom)); border-top: 0.5px solid var(--line); background: var(--bg-elev); }
-.answer-bar .inner { display: flex; gap: 8px; max-width: 720px; margin: 0 auto; }
-.rate-btn { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; min-height: 58px; border: 0; border-radius: 12px; background: var(--bg-sunk); cursor: pointer; font-weight: 600; font-size: 15px; -webkit-tap-highlight-color: transparent; touch-action: manipulation; }
-.rate-btn small { font-weight: 400; font-size: 12.5px; opacity: .8; }
-.rate-btn.again { color: var(--again); }
-.rate-btn.hard { color: var(--hard); }
-.rate-btn.good { color: var(--good); }
-.rate-btn.easy { color: var(--easy); }
-.rate-btn:active { filter: brightness(.92); }
-.show-btn { width: 100%; min-height: 58px; font-size: 17px; }
-.flag-strip { position: absolute; top: 0; left: 0; right: 0; height: 4px; }
-.mark-star { position: absolute; top: 10px; right: 12px; color: #eab308; font-size: 20px; pointer-events: none; }
-.swipe-hint { position: absolute; top: 50%; transform: translateY(-50%); padding: 10px 14px; border-radius: 12px; font-weight: 700; color: #fff; pointer-events: none; opacity: 0; transition: opacity .1s; }
-.study-done { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 24px; gap: 14px; }
-.study-done h2 { margin: 0; }
+/* ---------- study (redesign PR 3) ---------- */
+@keyframes study-in { from { opacity: 0; transform: translateY(26px) scale(.985); } to { opacity: 1; transform: none; } }
+.study {
+  position: fixed; inset: 0; z-index: 30; display: flex; flex-direction: column;
+  background: var(--bg); padding: 14px 20px 30px;
+  animation: study-in .45s cubic-bezier(.32,.72,0,1);
+}
+.study-top { display: flex; align-items: center; gap: 6px; min-height: 46px; flex: none; }
+.study-done {
+  color: var(--accent); font-size: 16.5px; font-weight: 600; min-height: 44px; padding: 0 2px;
+  flex: none; background: none; border: 0; cursor: pointer;
+}
+.study-counts { flex: 1; display: flex; justify-content: center; gap: 6px; min-width: 0; }
+.count-pill {
+  font-size: 11.5px; font-weight: 700; border-radius: 999px; padding: 5px 8px; white-space: nowrap; flex: none;
+  display: inline-flex; align-items: center; gap: 5px;
+}
+.count-pill i { width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
+.count-pill.new { color: var(--blue); background: var(--blue-tint); }
+.count-pill.new i { background: var(--blue); }
+.count-pill.learning { color: var(--orange); background: var(--orange-tint); }
+.count-pill.learning i { background: var(--orange); }
+.count-pill.review { color: var(--green); background: var(--green-tint); }
+.count-pill.review i { background: var(--green); }
+.study-actions { display: flex; gap: 2px; flex: none; }
+.study-icon-btn {
+  width: 38px; height: 44px; flex: none; border-radius: 50%; display: grid; place-content: center;
+  color: var(--label2); background: none; border: 0; cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.study-icon-btn svg { width: 23px; height: 23px; }
+.study-icon-btn:disabled { opacity: .32; }
+.study-icon-btn:active { transform: scale(.97); }
+.study-progress { height: 5px; border-radius: 3px; background: var(--field); overflow: hidden; margin: 10px 2px 0; flex: none; }
+.study-progress i { display: block; height: 100%; width: 0; border-radius: 3px; background: var(--accent-bright); transition: width .55s cubic-bezier(.32,.72,0,1); }
+.study-deck-name { text-align: center; font-size: 13px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--label3); margin: 16px 0 0; flex: none; }
+.card-stage { flex: 1; display: flex; align-items: center; justify-content: center; min-height: 0; padding: 14px 0; perspective: 1400px; }
+.study-card {
+  width: 100%; max-width: 560px; height: min(460px, 100%); min-height: 330px;
+  position: relative; touch-action: pan-y; cursor: pointer;
+  transition: transform .45s cubic-bezier(.32,.72,0,1), opacity .3s;
+  -webkit-tap-highlight-color: transparent;
+}
+.study-card.enter { animation: cardIn .5s cubic-bezier(.32,.72,0,1); }
+@keyframes cardIn { from { opacity: 0; transform: translateY(22px) scale(.965); } to { opacity: 1; transform: none; } }
+.study-card.fly-left { transition: transform .3s ease-in, opacity .3s; transform: translateX(-115%) rotate(-7deg) !important; opacity: 0; }
+.study-card.fly-right { transition: transform .3s ease-in, opacity .3s; transform: translateX(115%) rotate(7deg) !important; opacity: 0; }
+.card-inner { position: absolute; inset: 0; transform-style: preserve-3d; transition: transform .62s cubic-bezier(.32,.72,0,1); }
+.study-card.flipped .card-inner { transform: rotateY(180deg); }
+.card-face {
+  position: absolute; inset: 0; backface-visibility: hidden; -webkit-backface-visibility: hidden;
+  background: var(--card); border-radius: 32px; box-shadow: var(--shadow-card), 0 22px 50px rgba(12,12,40,.10);
+  display: flex; flex-direction: column; padding: 34px 30px; overflow: hidden;
+}
+:root[data-theme='dark'] .card-face { box-shadow: 0 22px 50px rgba(0,0,0,.5); border: 1px solid var(--sep); }
+.card-face.back-face { transform: rotateY(180deg); }
+.card-face .card-host { display: block; flex: 1; min-height: 0; width: 100%; overflow-y: auto; scrollbar-width: none; }
+.card-face .card-host::-webkit-scrollbar { display: none; }
+.listen-btn {
+  margin: 18px auto 0; width: 58px; height: 58px; border-radius: 50%; flex: none;
+  background: var(--accent-tint); color: var(--accent); display: grid; place-content: center;
+  border: 0; cursor: pointer; transition: transform .2s, background .2s;
+  -webkit-tap-highlight-color: transparent;
+}
+.listen-btn svg { width: 27px; height: 27px; }
+.listen-btn:active { transform: scale(.97); }
+.listen-btn.speaking { animation: speakPulse 1s ease-in-out infinite; }
+@keyframes speakPulse { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.1); } }
+.flip-hint { text-align: center; font-size: 13px; font-weight: 600; color: var(--label3); margin-top: auto; padding-top: 14px; flex: none; }
+.swipe-tag {
+  position: absolute; top: 24px; z-index: 3; font-size: 14px; font-weight: 800; letter-spacing: .05em;
+  text-transform: uppercase; padding: 7px 13px; border-radius: 10px; opacity: 0; pointer-events: none;
+}
+.swipe-tag.left { left: 22px; transform: rotate(-7deg); }
+.swipe-tag.right { right: 22px; transform: rotate(7deg); }
+.swipe-tag.again { color: var(--red); background: var(--red-tint); }
+.swipe-tag.hard { color: var(--orange); background: var(--orange-tint); }
+.swipe-tag.good { color: var(--green); background: var(--green-tint); }
+.swipe-tag.easy { color: var(--teal); background: var(--teal-tint); }
+.study-card .flag-strip { position: absolute; top: 0; left: 0; right: 0; height: 4px; border-radius: 32px 32px 0 0; z-index: 4; pointer-events: none; }
+.study-card .mark-star { position: absolute; top: 10px; right: 12px; z-index: 4; color: #eab308; font-size: 20px; pointer-events: none; }
+.study-bottom { max-width: 560px; width: 100%; margin: 0 auto; flex: none; }
+.show-answer { width: 100%; min-height: 54px; }
+.grade-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; animation: screen-in .4s cubic-bezier(.32,.72,0,1); }
+.grade-row.two { grid-template-columns: repeat(2, 1fr); }
+.grade-btn {
+  min-height: 68px; border-radius: 19px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+  font-size: 16px; font-weight: 730; letter-spacing: -.01em; border: 0; cursor: pointer;
+  transition: transform .16s; -webkit-tap-highlight-color: transparent; touch-action: manipulation;
+}
+.grade-btn:active { transform: scale(.97); }
+.grade-btn small { font-size: 12px; font-weight: 650; opacity: .78; }
+.grade-btn.again { color: var(--red); background: var(--red-tint); }
+.grade-btn.hard { color: var(--orange); background: var(--orange-tint); }
+.grade-btn.good { color: var(--green); background: var(--green-tint); }
+.grade-btn.easy { color: var(--teal); background: var(--teal-tint); }
+.key-hints { display: none; }
+/* Highlight rule: a focus ring or tap highlight appears only on something
+   the user can actually tap. Non-interactive text, labels and counts are
+   never focusable, so they can never show one; and a tap never leaves a
+   lingering focus ring behind. Real controls keep their :focus-visible ring
+   for keyboard users (see the global focus-visible rule). */
+.study :focus:not(:focus-visible) { outline: none; }
+.study, .study * { -webkit-tap-highlight-color: transparent; }
+.finished { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 20px 8px; min-height: 0; }
+.finished .done-ring {
+  width: 92px; height: 92px; border-radius: 50%; background: var(--green-tint); color: var(--green);
+  display: grid; place-content: center; margin-bottom: 24px; flex: none;
+}
+.finished .done-ring svg { width: 46px; height: 46px; stroke-width: 2.6; }
+.finished h3 { font-size: 30px; font-weight: 800; letter-spacing: -.022em; margin: 0; }
+.finished p { font-size: 16px; color: var(--label2); line-height: 1.55; margin: 10px 0 0; max-width: 340px; }
+.fin-stats { display: flex; gap: 34px; margin: 26px 0; }
+.fin-stats b { display: block; font-size: 22px; font-weight: 800; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
+.fin-stats span { font-size: 13px; font-weight: 600; color: var(--label2); }
+.finished .primary-btn { max-width: 340px; width: 100%; }
+.fin-extra { display: flex; gap: 20px; margin-top: 16px; }
+.fin-link { background: none; border: 0; color: var(--accent); font-size: 15px; font-weight: 600; cursor: pointer; padding: 8px 4px; }
 .timer { font-size: 13px; color: var(--fg-muted); font-variant-numeric: tabular-nums; }
 
 /* ---------- sheets / dialogs ---------- */
@@ -608,6 +704,17 @@ pre.code { white-space: pre-wrap; font-size: 12.5px; background: var(--bg-sunk);
   .deck-study svg { width: 18px; height: 18px; }
   .deck-study:disabled { background: var(--field); color: var(--label3); }
   .detail-wrap { max-width: 760px; margin: 0 auto; }
+
+  /* desktop Study (PR 3): wider card, key hints under the grades */
+  .study { padding: 22px 40px 36px; }
+  .study-card { max-width: 640px; height: min(480px, 100%); }
+  .study-bottom { max-width: 640px; }
+  .key-hints { display: flex; gap: 14px; justify-content: center; margin-top: 14px; font-size: 12.5px; color: var(--label3); }
+  .key-hints span { display: inline-flex; align-items: center; gap: 5px; }
+  .key-hints kbd {
+    background: var(--card); border: 1px solid var(--sep); border-bottom-width: 2px; border-radius: 6px;
+    padding: 1px 7px; font-size: 11.5px; font-weight: 700; font-family: inherit;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

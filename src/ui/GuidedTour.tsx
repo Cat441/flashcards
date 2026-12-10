@@ -64,7 +64,7 @@ export const TOUR_STEPS: TourStep[] = [
   {
     id: 'counts',
     title: 'What is left today',
-    body: 'Blue is new cards, red is cards you are still learning, and green is reviews that are due.',
+    body: 'Blue is new cards, orange is cards you are still learning, and green is reviews that are due.',
     target: 'counts',
     cardState: 'back',
     placement: 'below',
