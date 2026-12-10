@@ -40,15 +40,24 @@ const onVisible = () => {
 /** Connects to the Worker API when the app is served by it: pull state, load D1 content, keep syncing. */
 export async function startServerSync() {
   if (started) return;
+  // Claim the guard before the await: two rapid session changes would
+  // otherwise both pass it and register the timers/listeners twice.
+  started = true;
   let me: { email: string } | null;
   try {
     me = await serverIdentity();
   } catch (e) {
     if (e instanceof AuthRequiredError) syncClient.status = { state: 'auth', message: e.message };
+    started = false;
     return;
   }
-  if (!me) return; // static hosting or `vite dev`: local-only mode
-  started = true;
+  if (!me) {
+    started = false;
+    return; // static hosting or `vite dev`: local-only mode
+  }
+  // A stop that landed while serverIdentity() was in flight wins: do not
+  // register timers against a torn-down session.
+  if (!started) return;
   syncClient.status = { state: 'idle', email: me.email };
 
   await syncClient.sync();
