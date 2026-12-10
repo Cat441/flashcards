@@ -30,6 +30,13 @@ export interface AuthProvider {
    */
   signInWithGoogle(): Promise<void>;
   signOut(): Promise<void>;
+  /**
+   * Permanently deletes the signed-in Auth user (issue #35). Firebase
+   * requires a recent sign-in for this; an old session rejects with
+   * auth/requires-recent-login and the caller must ask the user to sign
+   * in again first. Deleting the user also signs them out.
+   */
+  deleteUser(): Promise<void>;
   /** An error from a completed Google redirect, if the load followed one. */
   checkRedirectError(): Promise<string | null>;
 }
@@ -64,6 +71,8 @@ export function friendlyAuthError(err: unknown): string {
       return 'Too many attempts. Wait a few minutes and try again.';
     case 'auth/operation-not-allowed':
       return 'This sign-in method is not enabled for the app yet.';
+    case 'auth/requires-recent-login':
+      return 'For security, sign in again, then delete your account.';
     default:
       return (err as Error)?.message ?? 'Sign-in failed.';
   }
@@ -125,6 +134,14 @@ export class FirebaseAuthProvider implements AuthProvider {
     const auth = await this.getAuth();
     const { signOut } = await import('firebase/auth');
     await signOut(auth);
+  }
+
+  async deleteUser(): Promise<void> {
+    const auth = await this.getAuth();
+    const { deleteUser } = await import('firebase/auth');
+    const user = auth.currentUser;
+    if (!user) throw new Error('No account is signed in');
+    await deleteUser(user);
   }
 
   async checkRedirectError(): Promise<string | null> {

@@ -460,6 +460,33 @@ describe('Firestore sync transport (fake backend)', () => {
     expect(pendingEventIds(a.col)).toEqual([]);
   });
 
+  it('reviews made during a quota outage are kept locally and sync after the probe (§13)', async () => {
+    const fake = new FakeFirestoreBackend();
+    const a = await makeDevice(fake);
+    await answer(a, 3);
+    fake.failWritesWith = new FirestoreTransportError('quota exhausted', { code: 'resource-exhausted', retryable: false });
+    await a.client.sync();
+    expect(a.client.status.state).toBe('quota');
+    expect(pendingEventIds(a.col)).toHaveLength(1);
+    // Two more reviews while the quota is exhausted: local-only, no loss.
+    await answer(a, 1);
+    await answer(a, 3);
+    expect(a.col.events.size).toBe(3);
+    expect(pendingEventIds(a.col)).toHaveLength(3);
+    // Still inside the hourly probe window: no write is attempted.
+    await a.client.sync();
+    expect(fake.writeEventCalls).toBe(1);
+    expect(pendingEventIds(a.col)).toHaveLength(3);
+    fake.clock.now += 61 * MIN; // past the hourly probe
+    fake.failWritesWith = null;
+    await a.client.sync();
+    expect(a.client.status.state).toBe('idle');
+    expect(fake.events.size).toBe(3);
+    expect(pendingEventIds(a.col)).toEqual([]);
+    // One server event per local event: no duplicates from the outage.
+    expect(new Set([...fake.events.keys()]).size).toBe(3);
+  });
+
   it('cursor resumes after a mid-pull kill (§4.1)', async () => {
     const fake = new FakeFirestoreBackend();
     const a = await makeDevice(fake);

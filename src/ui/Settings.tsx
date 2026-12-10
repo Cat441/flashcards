@@ -35,6 +35,31 @@ function AccountGroup() {
           >
             <span style="color:var(--danger)">{busy ? 'Signing out…' : 'Sign out'}</span>
           </Row>
+          <Row
+            onClick={async () => {
+              if (busy) return;
+              if (
+                !(await confirm(
+                  'Delete your account?',
+                  'This permanently deletes your account, your synced data on the server, and this device\'s copy of your collection. Export a backup first if you want to keep your cards.',
+                  'Delete account',
+                  true,
+                ))
+              )
+                return;
+              setBusy(true);
+              try {
+                await session.deleteAccount();
+                toast('Account deleted');
+              } catch (e) {
+                toast(friendlyAuthError(e));
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            <span style="color:var(--danger)">{busy ? 'Deleting…' : 'Delete account'}</span>
+          </Row>
         </div>
       </>
     );

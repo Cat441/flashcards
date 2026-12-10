@@ -47,9 +47,9 @@ export interface FirestoreBackend {
     docs: { id: string; data: Record<string, unknown> }[],
   ): Promise<void>;
   /** Deletes record docs. */
-  deleteDocs(collection: SyncCollectionName, ids: string[]): Promise<void>;
+  deleteDocs(collection: SyncCollectionName | 'counters', ids: string[]): Promise<void>;
   /** One pull page, ordered by (receivedAt, id), with the lookback overlap applied. */
-  queryCollection(collection: SyncCollectionName, query: PageQuery): Promise<FirestoreDocSnapshot[]>;
+  queryCollection(collection: SyncCollectionName | 'counters', query: PageQuery): Promise<FirestoreDocSnapshot[]>;
   /**
    * Targeted gap fill: events of one device with the given sequences.
    * Implementations page the device's log in deviceSequence order (see the
@@ -145,7 +145,7 @@ export class RealFirestoreBackend implements FirestoreBackend {
     return `users/${this.uid}/${collection}/${id}`;
   }
 
-  private collectionPath(collection: SyncCollectionName): string {
+  private collectionPath(collection: SyncCollectionName | 'counters'): string {
     return `users/${this.uid}/${collection}`;
   }
 
@@ -224,7 +224,7 @@ export class RealFirestoreBackend implements FirestoreBackend {
     }
   }
 
-  async deleteDocs(collection: SyncCollectionName, ids: string[]): Promise<void> {
+  async deleteDocs(collection: SyncCollectionName | 'counters', ids: string[]): Promise<void> {
     const { writeBatch, doc } = await import('firebase/firestore');
     const batch = writeBatch(this.db);
     for (const id of ids) {
@@ -237,7 +237,7 @@ export class RealFirestoreBackend implements FirestoreBackend {
     }
   }
 
-  async queryCollection(collection: SyncCollectionName, query: PageQuery): Promise<FirestoreDocSnapshot[]> {
+  async queryCollection(collection: SyncCollectionName | 'counters', query: PageQuery): Promise<FirestoreDocSnapshot[]> {
     const { collection: collectionRef, query: firestoreQuery, orderBy, startAfter, limit, getDocs, Timestamp, documentId } =
       await import('firebase/firestore');
     const colRef = collectionRef(this.db, this.collectionPath(collection));

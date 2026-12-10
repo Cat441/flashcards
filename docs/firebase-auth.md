@@ -80,13 +80,46 @@ any account. The first account to sign in claims the pre-auth collection,
 even if it was empty at the time. Export a backup before signing in if the
 local collection matters to you.
 
+## Deleting your account
+
+Settings → Account → Delete account permanently deletes the account:
+the Firestore subtree (all nine collections), the Firebase Auth user,
+and this device's copy of the collection, in that order. Details and
+the abort behaviour are in `docs/firebase-sync.md` ("Account
+deletion"). Two things to know before tapping it:
+
+- Firebase requires a recent sign-in to delete a user. If the session
+  is old, deletion stops with a prompt to sign in again first; nothing
+  is deleted until then, except that the Firestore subtree is already
+  gone by that point — the retry after re-signing-in finds an empty
+  subtree and proceeds.
+- Export a backup first if the cards matter: deletion is final, and
+  the local-only database is not a copy of the account's collection.
+
+Erasing local data in Settings is different: it clears only the
+signed-in account's local database on this device and leaves the
+account and its synced data alone.
+
+## Pausing new registrations
+
+The Spark quota is shared across all users, so the owner can pause
+new registrations when usage nears the daily cap — admission control
+only, not full protection (see `docs/firebase-sync.md`,
+"Registration pause"). The mechanism is console-side: in
+Authentication → Sign-in method, turn off the Email/Password provider
+(and Google, if needed). Firebase has no sign-up-only switch, so
+turning a provider off blocks sign-ins with that method too; say so
+to users rather than pretending otherwise. Re-enable the provider
+once usage has reset.
+
 ## What Auth does not do yet
 
 - No sync between devices (issue #34, Firestore transport).
-- No Firestore security rules yet (issue #35). Auth alone does not protect
-  any server data, because no server data exists yet.
-- No account deletion flow. Erasing local data in Settings clears only the
-  signed-in account's local database on this device.
+- Firestore security rules exist (`firestore.rules`, issue #35) and are
+  tested against the emulator, but they are not deployed anywhere yet:
+  deploying them is a console-side step after project creation (see
+  `docs/firebase-sync.md`, "Security rules"). Auth alone does not
+  protect any server data until the rules are live.
 - The device identifier used for review-event ordering lives in each
   account's database rather than the device-level store, so two accounts on
   one device have distinct device identities. That is harmless for event
@@ -100,5 +133,8 @@ provider (two accounts keep separate collections, sign-out teardown,
 legacy migration, per-account wipe, failed-flush abort, local-only mode)
 and the mid-sync sign-out discard in `SyncClient`. `tests/device-meta.test.ts`
 covers the device-level store, and `tests/auth-screen.test.ts` covers the
-sign-in form's validation. Live Firebase sign-in cannot be tested until
-the project above exists; verify it in the browser once configured.
+sign-in form's validation. `tests/account-deletion.test.ts` covers the
+deletion flow end to end with a fake auth provider and a fake Firestore
+backend (subtree deletion, Auth user deletion, local database deletion,
+known-account removal, and the abort paths). Live Firebase sign-in cannot
+be tested until the project above exists; verify it in the browser once configured.

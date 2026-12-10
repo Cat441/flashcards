@@ -64,12 +64,15 @@ import {
   loadFirestoreSyncState,
   type CountedThrough,
   type FirestoreSyncState,
+  type PullCursor,
   type SyncCollectionName,
 } from './firestoreState';
 
 export const BACKOFF_BASE_MS = 1000;
 export const BACKOFF_CAP_MS = 60_000;
 export const QUOTA_PROBE_MS = 60 * 60_000;
+/** Deletes per batch in deleteAccountData (under the 500-op batch limit). */
+export const DELETE_BATCH_SIZE = 400;
 
 /**
  * Full-jitter exponential backoff (§5): delay = min(cap, base * 2^n),
@@ -191,6 +194,60 @@ export class FirestoreSyncClient implements SyncClientLike {
 
   getSyncPendingCardUids(): string[] {
     return [...this.state.syncPendingCardUids];
+  }
+
+  /**
+   * Deletes the whole Firestore subtree for this user (issue #35) and
+   * returns the number of documents deleted. Pages every collection
+   * (records, events, tombstones, settings, counters), deletes the
+   * listed docs in batches, and repeats the sweep until a pass finds
+   * nothing — so a sync run already in flight when deletion starts
+   * cannot leave resurrected docs behind. Must be called after stop():
+   * a running client could re-push into the subtree being deleted.
+   * Throws on any backend failure; the caller
+   * (AccountSession.deleteAccount) aborts without touching the Auth
+   * user or the local database, so a failed deletion is retryable.
+   *
+   * This is a rare, user-initiated op: a 5,000-card account costs on
+   * the order of 15,000 reads and 15,000 deletes — nearly a day's
+   * delete quota — documented in docs/firebase-sync.md.
+   */
+  async deleteAccountData(): Promise<number> {
+    if (!this.stopped) throw new Error('Stop the sync client before deleting account data');
+    const backend = await this.resolveBackend();
+    const collections: (SyncCollectionName | 'counters')[] = [...SYNC_COLLECTIONS, 'counters'];
+    let total = 0;
+    for (let pass = 0; pass < 3; pass++) {
+      let deletedThisPass = 0;
+      for (const name of collections) {
+        const ids = await this.listCollectionDocIds(backend, name);
+        for (let i = 0; i < ids.length; i += DELETE_BATCH_SIZE) {
+          await backend.deleteDocs(name, ids.slice(i, i + DELETE_BATCH_SIZE));
+        }
+        deletedThisPass += ids.length;
+      }
+      total += deletedThisPass;
+      if (deletedThisPass === 0) break;
+    }
+    return total;
+  }
+
+  /** All doc ids in one collection, paged by (receivedAt, id). */
+  private async listCollectionDocIds(
+    backend: FirestoreBackend,
+    name: SyncCollectionName | 'counters',
+  ): Promise<string[]> {
+    const ids: string[] = [];
+    let cursor: PullCursor | null = null;
+    for (;;) {
+      const page = await backend.queryCollection(name, { startAfter: cursor, lookbackMs: 0, limit: PULL_PAGE_SIZE });
+      if (!page.length) break;
+      for (const snap of page) ids.push(snap.id);
+      const last = page[page.length - 1];
+      if (last.receivedAtMs === null || page.length < PULL_PAGE_SIZE) break;
+      cursor = { receivedAtMs: last.receivedAtMs, id: last.id };
+    }
+    return ids;
   }
 
   stop() {
