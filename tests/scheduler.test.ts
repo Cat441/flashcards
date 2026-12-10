@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { type Card, CardState, type DeckConfig, type Revlog, RevlogType } from '../src/core/types';
-import { DEFAULT_W, memoryFromSm2, nextMemoryState } from '../src/core/fsrs';
+import { DEFAULT_W, intervalFor, memoryFromSm2, nextMemoryState, normalizeWeights } from '../src/core/fsrs';
 import {
   DEFAULT_CONFIG,
   constrainedIvl,
+  constrainedFuzzBounds,
+  minimumReviewFuzzInterval,
   fsrsAllowShortTerm,
   fuzzRange,
   isLeech,
@@ -154,6 +156,34 @@ describe('SM-2', () => {
     expect(s[3].card.due).toBe(TODAY + 1);
   });
 
+  it('truncates fractional learning minutes to whole seconds', () => {
+    const s = nextStates(newCard(), ctx({ conf: conf({ learnSteps: [1.001] }) }));
+    expect(s[1].secs).toBe(60);
+    expect(s[1].card.due).toBe(NOW + 60_000);
+  });
+
+  it('adds deterministic learning fuzz up to 25 percent and caps it at five minutes', () => {
+    const short = nextStates(newCard(), ctx({ fuzz: true, fuzzSeed: 'learning-seed' }))[1];
+    const repeated = nextStates(newCard(), ctx({ fuzz: true, fuzzSeed: 'learning-seed' }))[1];
+    expect(short.secs).toBeGreaterThanOrEqual(60);
+    expect(short.secs).toBeLessThan(75);
+    expect(short.secs).toBe(repeated.secs);
+
+    const capped = nextStates(
+      newCard(),
+      ctx({ fuzz: true, fuzzSeed: 'learning-cap', conf: conf({ learnSteps: [40] }) }),
+    )[1];
+    expect(capped.secs).toBeGreaterThanOrEqual(2400);
+    expect(capped.secs).toBeLessThan(2700);
+  });
+
+  it('converts learning intervals that cross the next rollover into day-based intervals', () => {
+    const s = nextStates(newCard(), ctx({ conf: conf({ learnSteps: [1000] }) }));
+    expect(s[1].card.due).toBe(dayStart(TODAY + 1, ROLL));
+    expect(s[1].revlogIvl).toBe(1);
+    expect(s[1].secs).toBe(86_400);
+  });
+
   it('interday learning steps are due at the start of a day', () => {
     const s = nextStates(newCard(), ctx({ conf: conf({ learnSteps: [1440, 4320] }) }));
     expect(s[1].card.due).toBe(dayStart(TODAY + 1, ROLL));
@@ -168,6 +198,17 @@ describe('SM-2', () => {
     expect(s[2].card.ease).toBeCloseTo(2.35);
     expect(s[3].card.ease).toBeCloseTo(2.5);
     expect(s[4].card.ease).toBeCloseTo(2.65);
+  });
+
+  it('uses separate early-review formulas and records early reviews as filtered', () => {
+    const s = nextStates(reviewCard(10, 2.5, 5), ctx());
+    expect(s[2].card.ivl).toBe(6);
+    expect(s[3].card.ivl).toBe(13);
+    expect(s[4].card.ivl).toBe(14);
+    expect(s[1].revlogType).toBe(RevlogType.Filtered);
+    expect(s[2].revlogType).toBe(RevlogType.Filtered);
+    expect(s[3].revlogType).toBe(RevlogType.Filtered);
+    expect(s[4].revlogType).toBe(RevlogType.Filtered);
   });
 
   it('overdue days count half for good and fully for easy', () => {
@@ -196,6 +237,15 @@ describe('SM-2', () => {
     expect(back.state).toBe(CardState.Review);
     expect(back.ivl).toBe(10);
     expect(back.lapses).toBe(1);
+  });
+
+  it('applies lapse fuzz and maximum interval constraints', () => {
+    const s = nextStates(
+      reviewCard(20, 2.5, 20),
+      ctx({ fuzz: true, fuzzSeed: 'lapse-seed', conf: conf({ lapseMult: 0.5, minIvl: 5, maxIvl: 10 }) }),
+    );
+    expect(s[1].card.ivl).toBeGreaterThanOrEqual(8);
+    expect(s[1].card.ivl).toBeLessThanOrEqual(10);
   });
 
   it('lapse without relearning steps stays in review', () => {
@@ -250,6 +300,28 @@ describe('FSRS', () => {
     const hi = nextStates(card, fctx({ conf: conf({ desiredRetention: 0.95 }) }));
     const lo = nextStates(card, fctx({ conf: conf({ desiredRetention: 0.8 }) }));
     expect(lo[3].card.ivl).toBeGreaterThan(hi[3].card.ivl);
+  });
+
+  it('uses the raw FSRS Again interval instead of clamping it to the previous interval', () => {
+    const card = reviewCard(1, 2.5, 1, { stability: 100, difficulty: 5 });
+    const w = normalizeWeights(conf().fsrsParams);
+    const memory = nextMemoryState(w, { stability: 100, difficulty: 5 }, 1, 1);
+    const expected = Math.max(1, Math.round(intervalFor(w, memory.stability, 0.9)));
+    const s = nextStates(card, fctx({ conf: conf({ relearnSteps: [10] }) }));
+    expect(expected).toBeGreaterThan(card.ivl);
+    expect(s[1].card.ivl).toBe(expected);
+  });
+
+  it('converts a short-term FSRS interval to a day-based interval when it crosses rollover', () => {
+    const lateNow = new Date(2026, 9, 29, 23, 0, 0).getTime();
+    const lateToday = dayOf(lateNow, ROLL);
+    const s = nextStates(
+      newCard(),
+      fctx({ now: lateNow, today: lateToday, conf: conf({ learnSteps: [] }) }),
+    );
+    expect(s[1].card.state).toBe(CardState.Learning);
+    expect(s[1].card.due).toBe(dayStart(lateToday + 1, ROLL));
+    expect(s[1].revlogIvl).toBe(1);
   });
 
   it('derives memory from SM-2 data when switching schedulers', () => {
@@ -506,19 +578,25 @@ describe('fsrs short-term gate', () => {
 
 describe('fuzz', () => {
   it('matches Anki fuzz ranges', () => {
-    expect(fuzzRange(1, 0)).toEqual([1, 1]);
-    expect(fuzzRange(10, 0)).toEqual([8, 12]);
-    expect(fuzzRange(10, 9)).toEqual([10, 12]);
-    expect(fuzzRange(100, 0)).toEqual([93, 107]);
+    expect(fuzzRange(1)).toEqual([1, 1]);
+    expect(fuzzRange(10)).toEqual([8, 12]);
+    expect(fuzzRange(100)).toEqual([93, 107]);
   });
   it('stays within the window and bounds', () => {
     for (let r = 0; r < 1; r += 0.05) {
-      const v = constrainedIvl(100, 1, 36500, 0, true, r);
+      const v = constrainedIvl(100, 1, 36500, true, r);
       expect(v).toBeGreaterThanOrEqual(93);
       expect(v).toBeLessThanOrEqual(107);
     }
-    expect(constrainedIvl(100, 120, 36500, 0, true, 0)).toBe(120);
-    expect(constrainedIvl(100, 1, 95, 0, true, 0.99)).toBe(95);
+    expect(constrainedIvl(100, 120, 36500, true, 0)).toBe(120);
+    expect(constrainedIvl(100, 1, 95, true, 0.99)).toBe(95);
+  });
+  it('uses Anki constrained bounds and preserves the previous FSRS interval when required', () => {
+    expect(constrainedFuzzBounds(100, 1, 95)).toEqual([88, 95]);
+    expect(constrainedIvl(1, 2, 100, false, 0.5)).toBe(2);
+    expect(minimumReviewFuzzInterval(2.7269483, 4, 36500)).toBe(4);
+    expect(minimumReviewFuzzInterval(2.7269483, 5, 36500)).toBe(0);
+    expect(minimumReviewFuzzInterval(4.591988, 4, 36500)).toBe(5);
   });
   it('previews equal the actual outcome (deterministic seed)', () => {
     const card = reviewCard(40, 2.5);

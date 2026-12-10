@@ -120,7 +120,7 @@ describe('queues and daily limits', () => {
     const n2 = col.nextCard(s);
     expect(n2.kind === 'card' && n2.queue).toBe('new');
     // ...and once due, the learning card takes priority.
-    advance(61_000);
+    advance(76_000);
     const n3 = col.nextCard(s);
     expect(n3.kind === 'card' && n3.card.id).toBe(first.card.id);
   });
