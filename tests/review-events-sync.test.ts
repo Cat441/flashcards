@@ -346,7 +346,44 @@ describe('pinned scheduler inputs (SYNC_TEST_PLAN §5)', () => {
       { ...eventA.sched!, conf: { ...eventA.sched!.conf, desiredRetention: 0.95 } },
       [],
     )[3].card;
-    if (changed.ivl !== expected.ivl) expect(derived.ivl).not.toBe(changed.ivl);
+    // The fixture must actually distinguish the two configs.
+    expect(changed.ivl).not.toBe(expected.ivl);
+    expect(derived.ivl).not.toBe(changed.ivl);
+  });
+
+  it('migrates v1 and v2 review events, filling the §6.4 pins', async () => {
+    const { col, deck, card: base } = await makeCollection();
+    const conf = col.configForCard(base);
+    // As written by PR #82: no Lamport timestamp, no pins, and no
+    // baseMemoryState (v1 stored the revlogs on the sched instead).
+    const v1full = remoteReview(base, deck.uid, conf, {
+      eventId: 'legacy-v1',
+      deviceSequence: 1,
+    });
+    const { lamport: _lamport, ...v1event } = v1full;
+    const { schedVersion: _v1sv, elapsedDays: _v1ed, seedReps: _v1sr, baseMemoryState: _v1bm, ...v1sched } = v1full.sched!;
+    const v1 = { ...v1event, v: 1, sched: { ...v1sched, revlogs: [] } } as unknown as ReviewEvent;
+    // As written by PR #83: Lamport timestamp present, pins still absent.
+    const v2full = remoteReview(base, deck.uid, conf, {
+      eventId: 'legacy-v2',
+      deviceSequence: 2,
+      lamport: 2,
+    });
+    const { schedVersion: _v2sv, elapsedDays: _v2ed, seedReps: _v2sr, ...v2sched } = v2full.sched!;
+    const v2 = { ...v2full, v: 2, sched: v2sched } as unknown as ReviewEvent;
+
+    expect(await col.applyReviewEvents([v1, v2])).toBe(2);
+    for (const eventId of ['legacy-v1', 'legacy-v2']) {
+      const stored = col.events.get(eventId)!;
+      expect(stored.v).toBe(3);
+      expect(stored.sched!.schedVersion).toBe(SCHED_VERSIONS.fsrs);
+      expect(stored.sched!.elapsedDays).toBe(
+        elapsedDays(base, { today: dayOf(NOW + 1_000, 4), rolloverHour: 4 }),
+      );
+      expect(stored.sched!.seedReps).toBe(base.reps);
+    }
+    // The v1 event's Lamport timestamp comes from its device sequence.
+    expect(col.events.get('legacy-v1')!.lamport).toBe(1);
   });
 
   it('stores an event with a future scheduler version but freezes the card and flags it', async () => {
