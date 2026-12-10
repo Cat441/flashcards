@@ -130,7 +130,7 @@ class FakeFirestoreBackend implements FirestoreBackend {
       docs = docs.filter(
         (d) =>
           (d.receivedAtMs ?? -1) > fromMs ||
-          ((d.receivedAtMs ?? -1) === fromMs && d.id > q.startAfter!.eventId),
+          ((d.receivedAtMs ?? -1) === fromMs && d.id > q.startAfter!.id),
       );
     }
     if (collection === 'events') docs = docs.filter((d) => !this.dropPullIds.has(d.id));
@@ -584,15 +584,15 @@ describe('Firestore sync transport (fake backend)', () => {
     fake.rejectCounterWrites = true;
     await a.client.sync();
     expect(a.client.status.state).toBe('idle');
-    expect(fake.counterDoc(a.col.today)).toBeUndefined();
+    expect(fake.counterDoc(a.col.deriveTodayCounters().day)).toBeUndefined();
     fake.rejectCounterWrites = false;
     fake.clock.now += 2000;
     await a.client.sync();
-    const doc = fake.counterDoc(a.col.today);
+    const doc = fake.counterDoc(a.col.deriveTodayCounters().day);
     expect(doc?.revDone).toBe(1);
     expect(doc?.newDone).toBe(0);
     await a.client.sync();
-    expect(fake.counterDoc(a.col.today)).toEqual(doc);
+    expect(fake.counterDoc(a.col.deriveTodayCounters().day)).toEqual(doc);
   });
 
   it('corrupted counter is repaired on the daily read-back (§13.1)', async () => {
@@ -600,7 +600,7 @@ describe('Firestore sync transport (fake backend)', () => {
     const a = await makeDevice(fake);
     await answer(a, 3);
     await a.client.sync();
-    const day = a.col.today;
+    const day = a.col.deriveTodayCounters().day;
     expect(fake.counterDoc(day)?.revDone).toBe(1);
     // Corrupt the stored counter (e.g. an undo race wrote a smaller prefix).
     fake.injectDoc('counters', day, { day, revDone: 99, newDone: 0, countedThrough: null }, fake.clock.now);
@@ -614,7 +614,7 @@ describe('Firestore sync transport (fake backend)', () => {
     const a = await makeDevice(fake);
     await answer(a, 3);
     await a.client.sync();
-    const day = a.col.today;
+    const day = a.col.deriveTodayCounters().day;
     const before = fake.counterDoc(day);
     expect(before?.revDone).toBe(1);
     a.col.undo();

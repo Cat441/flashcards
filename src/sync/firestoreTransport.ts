@@ -195,7 +195,7 @@ export class FirestoreSyncClient implements SyncClientLike {
   }
 
   private random(): number {
-    return this.opts.random ? this.opts.random() : Math.random;
+    return this.opts.random ? this.opts.random() : Math.random();
   }
 
   /** Runs a sync; concurrent calls coalesce into one follow-up run. */
@@ -460,7 +460,7 @@ export class FirestoreSyncClient implements SyncClientLike {
       // Deck.today counters are derived from the event log, never synced
       // as deck writes (§13.1): N deck writes per review, all contending
       // on the same hot docs.
-      const { today: _today, ...rest } = record as Deck & { today?: unknown };
+      const { today: _today, ...rest } = record;
       return rest as Record<string, unknown>;
     }
     return record;
