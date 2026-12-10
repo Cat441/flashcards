@@ -405,9 +405,10 @@ export class Collection {
       // v3 adds the Lamport timestamp. Events written before it never left
       // this device (no transport exists yet), so the per-device sequence —
       // which already preserves each device's causal order — is a sound
-      // Lamport value for them.
+      // Lamport value for them. Fall through: the pin-fill below must also
+      // run for v1/v2 events, which were written before pinning.
       const lamport = (current as unknown as { lamport?: number }).lamport ?? current.deviceSequence;
-      return { ...current, v: 3, lamport };
+      current = { ...current, v: 3, lamport };
     }
     if (current.v !== 3) throw new Error(`Unsupported review event schema version: ${event.v}`);
     // Fill pinned scheduler inputs on review events written before pinning
