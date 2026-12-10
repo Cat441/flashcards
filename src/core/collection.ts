@@ -1323,7 +1323,7 @@ export class Collection {
         const now = this.clock();
         this.put('cards', { ...next, mod: now });
         const resultCard = this.cards.get(id)!;
-        const patch: NonNullable<ReviewEvent['manual']> extends { action: 'patch'; patch: infer P } ? P : never = {};
+        const patch: Extract<NonNullable<ReviewEvent['manual']>, { action: 'patch' }>['patch'] = {};
         for (const field of [
           'state', 'due', 'ivl', 'ease', 'reps', 'lapses', 'step', 'stability',
           'difficulty', 'lastReview', 'suspended', 'buried', 'buriedDay', 'flag',
