@@ -290,11 +290,6 @@ export function GuidedTour(props: {
         <h3 id="tour-title">{s.title}</h3>
         <p id="tour-body">{s.body}</p>
         <div class="tour-controls">
-          {!last && (
-            <button class="tour-skip" onClick={() => onDone('skipped')}>
-              Skip
-            </button>
-          )}
           <div class="tour-dots">
             {TOUR_STEPS.map((t, i) => (
               <button
@@ -308,14 +303,21 @@ export function GuidedTour(props: {
               </button>
             ))}
           </div>
-          {step > 0 && (
-            <button class="btn" onClick={() => onStep(step - 1)}>
-              Back
+          <div class="tour-actions">
+            {!last && (
+              <button class="tour-skip" onClick={() => onDone('skipped')}>
+                Skip
+              </button>
+            )}
+            {step > 0 && (
+              <button class="btn" onClick={() => onStep(step - 1)}>
+                Back
+              </button>
+            )}
+            <button ref={nextRef} class="btn primary" onClick={next}>
+              {last ? 'Start studying' : 'Next'}
             </button>
-          )}
-          <button ref={nextRef} class="btn primary" onClick={next}>
-            {last ? 'Start studying' : 'Next'}
-          </button>
+          </div>
         </div>
       </div>
     </>,

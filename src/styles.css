@@ -281,8 +281,26 @@ pre.code { white-space: pre-wrap; font-size: 12.5px; background: var(--bg-sunk);
 .tour-arrow { position: absolute; width: 18px; height: 18px; background: var(--bg-elev); transform: translateX(-50%) rotate(45deg); }
 .tour-arrow-top { top: -9px; }
 .tour-arrow-bottom { bottom: -9px; }
-.tour-controls { display: flex; align-items: center; gap: 8px; }
+/* Two rows by default: the dots on their own centred row, Skip/Back/Next
+   below. A single row (Skip + 7 dots + Back + Next) needs ~354px, more than
+   the ~322px of content width in the bubble on a 390px phone, so Next was
+   clipped off the right edge whenever Back was shown. The two-row stack
+   fits by construction down to a 320px viewport (dots 166px, buttons ~180px).
+   At 480px and up the bubble is wide enough for one row again: the actions
+   wrapper dissolves (display: contents) and the buttons rejoin the row in
+   their old order, so the desktop look is unchanged. */
+.tour-controls { display: flex; flex-direction: column; gap: 10px; }
 .tour-controls .btn { min-height: 44px; }
+.tour-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
+.tour-actions .tour-skip { margin-right: auto; }
+@media (min-width: 480px) {
+  .tour-controls { flex-direction: row; align-items: center; gap: 8px; }
+  .tour-actions { display: contents; }
+  .tour-actions .tour-skip { order: 0; margin-right: 0; }
+  .tour-dots { order: 1; }
+  .tour-actions .btn { order: 2; }
+  .tour-actions .btn.primary { order: 3; }
+}
 .tour-skip { background: none; border: 0; color: var(--fg-muted); cursor: pointer; padding: 8px 4px; }
 .tour-dots { display: flex; gap: 2px; margin: 0 auto; }
 .tour-dot { width: 22px; height: 22px; display: flex; align-items: center; justify-content: center; background: none; border: 0; padding: 0; cursor: pointer; }

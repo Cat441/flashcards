@@ -141,6 +141,35 @@ describe('GuidedTour flow', () => {
     expect(done).toEqual([]);
   });
 
+  it('keeps the dots on their own row so Next cannot overflow on a phone', async () => {
+    // Regression test for #102: the controls used to be one flex row
+    // (Skip + 7 dots + Back + Next, ~354px) inside ~322px of bubble content
+    // on a 390px phone, so Next was clipped whenever Back was shown.
+    // The dots now live in their own row and the buttons in .tour-actions,
+    // so neither row can exceed the bubble width. jsdom does no layout,
+    // so this pins the structure that makes the overflow impossible by
+    // construction; the narrow-viewport screenshots verify the render.
+    const done: string[] = [];
+    mountTour((r) => done.push(r));
+    await tick();
+    await tick();
+    clickButton('Next');
+    await tick();
+    await tick();
+    expect(bubbleTitle()).toBe(TOUR_STEPS[1].title);
+    const controls = bubble().querySelector('.tour-controls');
+    expect(controls).not.toBeNull();
+    const dots = controls!.querySelector(':scope > .tour-dots');
+    const actions = controls!.querySelector(':scope > .tour-actions');
+    expect(dots).not.toBeNull();
+    expect(actions).not.toBeNull();
+    expect(dots!.querySelectorAll('.tour-dot').length).toBe(TOUR_STEPS.length);
+    expect(dots!.querySelector('.tour-skip, .btn')).toBeNull();
+    const labels = [...actions!.querySelectorAll('button')].map((b) => b.textContent?.trim());
+    expect(labels).toEqual(['Skip', 'Back', 'Next']);
+    expect(done).toEqual([]);
+  });
+
   it('jumps with the clickable dots and hides Skip on the last step', async () => {
     const done: string[] = [];
     mountTour((r) => done.push(r));

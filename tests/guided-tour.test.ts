@@ -60,6 +60,20 @@ describe('guided tour steps', () => {
       expect(study).toContain(`data-tour="${s.target}"`);
     }
   });
+
+  it('stacks the tour controls on narrow screens so Next cannot overflow (#102)', () => {
+    // The controls row used to hold Skip + 7 dots + Back + Next (~354px)
+    // in ~322px of bubble content on a 390px phone, clipping Next.
+    // The stylesheet must keep the dots on their own row below 480px and
+    // only restore the single row once the bubble is wide enough.
+    const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+    expect(css).toMatch(/\.tour-controls\s*\{[^}]*flex-direction:\s*column/);
+    expect(css).toMatch(/\.tour-actions\s*\{[^}]*display:\s*flex/);
+    const wide = css.match(/@media\s*\(min-width:\s*480px\)\s*\{([\s\S]*?)\n\}/);
+    expect(wide, '480px media query restoring the single row').not.toBeNull();
+    expect(wide![1]).toMatch(/\.tour-controls\s*\{[^}]*flex-direction:\s*row/);
+    expect(wide![1]).toMatch(/\.tour-actions\s*\{[^}]*display:\s*contents/);
+  });
 });
 
 describe('computeBubbleLayout', () => {
