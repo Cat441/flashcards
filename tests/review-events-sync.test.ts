@@ -424,14 +424,21 @@ describe('delete events (SYNC_TEST_PLAN §6.6)', () => {
     await colB.answer(baseB.id, 3, 900);
     const reviewEventB = [...colB.events.values()].find((e) => e.kind === 'review')!;
 
-    // Exchange both ways. A's revlog keeps only the rows its own card
-    // materialized (its review + its delete); B's review is in A's event
-    // log, which is the complete history, but its revlog row materializes
-    // only where the card row exists to replay onto.
+    // Exchange both ways. B's concurrent review is stored in A's event log
+    // AND in A's revlog (history preserved) even though A's card row is
+    // gone, so both devices end up with all three revlog rows.
     expect(await colA.applyReviewEvents([reviewEventB])).toBe(1);
     expect(colA.cards.has(baseA.id)).toBe(false);
     expect(colA.events.size).toBe(3);
-    expect(colA.revlog.size).toBe(2);
+    expect(colA.revlog.size).toBe(3);
+    const materialized = [...colA.revlog.values()].find((row) => row.eventId === reviewEventB.eventId);
+    expect(materialized).toBeDefined();
+    expect(materialized?.cardId).toBe(baseA.id);
+    // Re-delivery adds nothing on A, and the card stays deleted.
+    expect(await colA.applyReviewEvents([reviewEventB])).toBe(0);
+    expect(colA.events.size).toBe(3);
+    expect(colA.revlog.size).toBe(3);
+    expect(colA.cards.has(baseA.id)).toBe(false);
     expect(await colB.applyReviewEvents([...colA.events.values()])).toBe(2);
     expect(colB.cards.has(baseB.id)).toBe(false);
     expect(colB.notes.has(baseB.noteId)).toBe(false);
@@ -440,6 +447,16 @@ describe('delete events (SYNC_TEST_PLAN §6.6)', () => {
     // Re-delivery adds nothing.
     expect(await colB.applyReviewEvents([...colA.events.values()])).toBe(0);
     expect(colB.events.size).toBe(3);
+    expect(colB.revlog.size).toBe(3);
+  });
+
+  it('deleting the same card twice in one call records a single delete event', async () => {
+    const { col, card: base } = await makeCollection();
+    col.deleteCardsAndOrphanNotes([base.id, base.id]);
+    expect(col.cards.has(base.id)).toBe(false);
+    expect(col.events.size).toBe(1);
+    expect([...col.events.values()].every((e) => e.manual?.action === 'delete')).toBe(true);
+    expect(col.revlog.size).toBe(1);
   });
 
   it('deleting locally preserves events and revlog rows, and undo does not resurrect the card', async () => {
