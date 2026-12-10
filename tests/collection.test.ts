@@ -411,7 +411,7 @@ describe('revlog factor records shifted FSRS difficulty', () => {
   });
 
   it('preview answers use the card’s stored difficulty in FSRS mode', async () => {
-    const { col, deck } = await make(1);
+    const { col } = await make(1);
     const card = [...col.cards.values()][0];
     col.bulk('setup', (api) => {
       api.putCard({ ...card, state: CardState.Review, ivl: 5, ease: 2.5, stability: 10, difficulty: 5, due: col.today });
