@@ -6,6 +6,8 @@ Anki search syntax and FSRS scheduling. It installs as a PWA on iOS, Android and
 
 Live at **https://stevenfarless.github.io/flashcards/**.
 
+Anki is a trademark of Ankitects Pty Ltd. This is an independent project and is not affiliated with or endorsed by Ankitects.
+
 The app runs locally from static hosting: your collection lives in IndexedDB in your
 browser, and you import your own files. No card content ships with the app or the repository.
 Multi-user accounts and sync (Firebase Auth and Firestore) are planned; until then there is
