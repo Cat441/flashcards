@@ -1210,7 +1210,12 @@ export class Collection {
           s.due < dayEnd &&
           s.due === this.dayStart(dayOf(s.due, this.settings.rolloverHour)) &&
           conf.buryInterday);
-      if (bury) this.put('cards', { ...s, buried: 1, buriedDay: today });
+      if (bury) {
+        const baseState = CLONE(s);
+        const next = { ...s, buried: 1 as const, buriedDay: today, mod: this.clock() };
+        this.put('cards', next);
+        this.recordManualEvent(baseState, this.cards.get(s.id)!, { action: 'patch', patch: { buried: 1, buriedDay: today } }, next.mod);
+      }
     }
   }
 
@@ -1271,24 +1276,28 @@ export class Collection {
 
   private recordManualEvent(
     baseState: Card,
-    revlog: Revlog,
+    resultCard: Card,
     manual: NonNullable<ReviewEvent['manual']>,
     occurredAt: number,
+    revlog?: Revlog,
   ) {
-    const homeDeck = this.decks.get(baseState.odid ?? baseState.deckId);
-    if (!homeDeck?.uid || revlog.deviceSequence === undefined) {
-      throw new Error('Manual event is missing stable deck or device identity');
+    const homeDeck = this.decks.get(resultCard.odid ?? resultCard.deckId);
+    if (!homeDeck?.uid) throw new Error('Manual event is missing stable deck identity');
+    const eventId = revlog?.eventId ?? newUuid();
+    let deviceSequence = revlog?.deviceSequence;
+    if (deviceSequence === undefined) {
+      this.deviceSequence += 1;
+      deviceSequence = this.deviceSequence;
+      this.queuePut('meta', 'deviceSequence', { key: 'deviceSequence', value: this.deviceSequence });
     }
-    const resultCard = this.cards.get(baseState.id);
-    if (!resultCard) throw new Error('Manual event card disappeared during its transaction');
     this.putEvent({
       v: 1,
-      eventId: revlog.eventId,
+      eventId,
       kind: 'manual',
       cardUid: baseState.uid,
       deckUid: homeDeck.uid,
       deviceId: this.deviceId,
-      deviceSequence: revlog.deviceSequence,
+      deviceSequence,
       occurredAt,
       baseRev: baseState.rev,
       baseState: CLONE(baseState),
@@ -1296,7 +1305,7 @@ export class Collection {
       timeMs: 0,
       sched: null,
       manual,
-      result: { card: CLONE(resultCard), revlog: CLONE(revlog) },
+      result: { card: CLONE(resultCard), ...(revlog ? { revlog: CLONE(revlog) } : {}) },
       delivery: 'pending',
     });
   }
@@ -1308,8 +1317,26 @@ export class Collection {
       for (const id of ids) {
         const c = this.cards.get(id);
         if (!c) continue;
+        const baseState = CLONE(c);
         const next = fn({ ...c });
-        if (next) this.put('cards', { ...next, mod: this.clock() });
+        if (!next) continue;
+        const now = this.clock();
+        this.put('cards', { ...next, mod: now });
+        const resultCard = this.cards.get(id)!;
+        const patch: NonNullable<ReviewEvent['manual']> extends { action: 'patch'; patch: infer P } ? P : never = {};
+        for (const field of [
+          'state', 'due', 'ivl', 'ease', 'reps', 'lapses', 'step', 'stability',
+          'difficulty', 'lastReview', 'suspended', 'buried', 'buriedDay', 'flag',
+        ] as const) {
+          if (baseState[field] !== resultCard[field]) {
+            (patch as Record<string, unknown>)[field] = resultCard[field];
+          }
+        }
+        const oldDeckUid = this.decks.get(baseState.odid ?? baseState.deckId)?.uid;
+        const newDeckUid = this.decks.get(resultCard.odid ?? resultCard.deckId)?.uid;
+        if (Object.keys(patch).length || oldDeckUid !== newDeckUid) {
+          this.recordManualEvent(baseState, resultCard, { action: 'patch', patch }, now);
+        }
       }
     });
   }
@@ -1384,7 +1411,7 @@ export class Collection {
           time: 0,
           type: RevlogType.Manual,
         });
-        this.recordManualEvent(baseState, revlog, { action: 'forget', resetCounts, newPosition }, now);
+        this.recordManualEvent(baseState, this.cards.get(id)!, { action: 'forget', resetCounts, newPosition }, now, revlog);
       }
     });
   }
@@ -1421,7 +1448,7 @@ export class Collection {
           time: 0,
           type: RevlogType.Manual,
         });
-        this.recordManualEvent(baseState, revlog, { action: 'setDueDate', dueDay, interval: ivl, ease }, now);
+        this.recordManualEvent(baseState, this.cards.get(id)!, { action: 'setDueDate', dueDay, interval: ivl, ease }, now, revlog);
       }
     });
   }
