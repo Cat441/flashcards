@@ -9,6 +9,7 @@
     "predev": "node scripts/make-icons.mjs",
     "dev": "vite",
     "build": "node scripts/make-icons.mjs && tsc --noEmit && vite build && node scripts/check-dist.mjs",
+    "check:licenses": "node scripts/check-licenses.mjs",
     "preview": "vite preview",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
