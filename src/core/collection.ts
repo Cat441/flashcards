@@ -22,18 +22,11 @@ import { cardOrdinals } from './template';
 import { compileSearch, type SearchEnv } from './search';
 import { difficultyShifted, normalizeWeights, retrievability } from './fsrs';
 import { replayReviewEvents } from './replay';
+import { orderByDeviceStream } from './event-order';
 
 export const DEFAULT_DECK_ID = 1;
 export const DEFAULT_CONFIG_ID = 1;
 
-function compareRevlogRows(a: Revlog, b: Revlog): number {
-  return (
-    (a.occurredAt ?? a.id) - (b.occurredAt ?? b.id) ||
-    (a.deviceId ?? '').localeCompare(b.deviceId ?? '') ||
-    (a.deviceSequence ?? 0) - (b.deviceSequence ?? 0) ||
-    a.eventId.localeCompare(b.eventId)
-  );
-}
 
 export const DEFAULT_SETTINGS: Settings = {
   scheduler: 'fsrs',
@@ -230,7 +223,7 @@ export class Collection {
 
   private reindex() {
     this.revlogByCard.clear();
-    for (const r of [...this.revlog.values()].sort(compareRevlogRows)) {
+    for (const r of orderByDeviceStream([...this.revlog.values()])) {
       const list = this.revlogByCard.get(r.cardId);
       if (list) list.push(r);
       else this.revlogByCard.set(r.cardId, [r]);
@@ -485,7 +478,7 @@ export class Collection {
       if (!list) this.revlogByCard.set(next.cardId, [next]);
       else {
         list.push(next);
-        list.sort(compareRevlogRows);
+        list.splice(0, list.length, ...orderByDeviceStream(list));
       }
     }
   }
