@@ -610,13 +610,57 @@ export class Collection {
     const entry = this.undoStack.pop();
     if (!entry) return undefined;
     if (entry.intentKey) this.answeredIntents.delete(entry.intentKey);
-    for (const [store, m] of entry.before) {
-      for (const [id, prev] of m) {
-        if (prev === undefined) this.remove(store, id);
-        else if (store === 'events') this.putEvent(CLONE(prev) as ReviewEvent);
-        else this.put(store, CLONE(prev) as { id: number });
+
+    const createdEvents = [...(entry.before.get('events') ?? [])]
+      .filter(([, previous]) => previous === undefined)
+      .map(([id]) => this.events.get(String(id)))
+      .filter((event): event is ReviewEvent => !!event);
+    const createdEventIds = new Set(createdEvents.map((event) => event.eventId));
+
+    for (const [store, records] of entry.before) {
+      for (const [id, previous] of records) {
+        const current = this.mapFor(store).get(id);
+        // Review history is append-only. Undo is represented by a compensating
+        // manual event; it never removes the original event or its revlog row.
+        if (store === 'events' && previous === undefined && createdEventIds.has(String(id))) continue;
+        if (
+          store === 'revlog' &&
+          previous === undefined &&
+          current &&
+          createdEventIds.has((current as Revlog).eventId)
+        ) continue;
+        // Never roll back the per-device event sequence after an event has been
+        // written. The compensation receives the next sequence number.
+        if (store === 'meta' && id === 'deviceSequence' && createdEvents.length) continue;
+        if (previous === undefined) this.remove(store, id);
+        else if (store === 'events') this.putEvent(CLONE(previous) as ReviewEvent);
+        else this.put(store, CLONE(previous) as { id: number });
       }
     }
+
+    const patchFields = [
+      'state', 'due', 'ivl', 'ease', 'reps', 'lapses', 'step', 'stability',
+      'difficulty', 'lastReview', 'suspended', 'buried', 'buriedDay', 'flag',
+    ] as const;
+    for (const event of createdEvents) {
+      const restored = this.cards.get(event.baseState.id);
+      if (!restored) continue;
+      const now = this.clock();
+      const compensated: Card = {
+        ...restored,
+        rev: event.result.card.rev + 1,
+        mod: now,
+      };
+      this.put('cards', compensated);
+      const patch: Extract<NonNullable<ReviewEvent['manual']>, { action: 'patch' }>['patch'] = {};
+      for (const field of patchFields) {
+        if (event.result.card[field] !== compensated[field]) {
+          (patch as Record<string, unknown>)[field] = compensated[field];
+        }
+      }
+      this.recordManualEvent(event.result.card, this.cards.get(compensated.id)!, { action: 'patch', patch }, now);
+    }
+
     this.emit();
     return entry;
   }
