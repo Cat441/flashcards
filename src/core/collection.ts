@@ -21,9 +21,19 @@ import { builtinNotetypes } from './notetypes';
 import { cardOrdinals } from './template';
 import { compileSearch, type SearchEnv } from './search';
 import { difficultyShifted, normalizeWeights, retrievability } from './fsrs';
+import { replayReviewEvents } from './replay';
 
 export const DEFAULT_DECK_ID = 1;
 export const DEFAULT_CONFIG_ID = 1;
+
+function compareRevlogRows(a: Revlog, b: Revlog): number {
+  return (
+    (a.occurredAt ?? a.id) - (b.occurredAt ?? b.id) ||
+    (a.deviceId ?? '').localeCompare(b.deviceId ?? '') ||
+    (a.deviceSequence ?? 0) - (b.deviceSequence ?? 0) ||
+    a.eventId.localeCompare(b.eventId)
+  );
+}
 
 export const DEFAULT_SETTINGS: Settings = {
   scheduler: 'fsrs',
@@ -216,7 +226,7 @@ export class Collection {
 
   private reindex() {
     this.revlogByCard.clear();
-    for (const r of [...this.revlog.values()].sort((a, b) => a.id - b.id)) {
+    for (const r of [...this.revlog.values()].sort(compareRevlogRows)) {
       const list = this.revlogByCard.get(r.cardId);
       if (list) list.push(r);
       else this.revlogByCard.set(r.cardId, [r]);
@@ -450,7 +460,7 @@ export class Collection {
       if (!list) this.revlogByCard.set(next.cardId, [next]);
       else {
         list.push(next);
-        list.sort((a, b) => a.id - b.id);
+        list.sort(compareRevlogRows);
       }
     }
   }
@@ -680,6 +690,106 @@ export class Collection {
       this.emit();
     }
     return applied;
+  }
+
+  /**
+   * Applies server-delivered review events idempotently, then rebuilds each
+   * affected card from its complete local event history. The event store is
+   * also the outbox; a pulled event is marked acknowledged in the same local
+   * transaction as its derived card and revlog rows.
+   */
+  async applyReviewEvents(remoteEvents: readonly ReviewEvent[]): Promise<number> {
+    const unique = new Map<string, ReviewEvent>();
+    const payload = (event: ReviewEvent) => {
+      const { delivery: _delivery, ...body } = event;
+      return JSON.stringify(body);
+    };
+    for (const event of remoteEvents) {
+      if (event.v !== 1 || !event.eventId || !event.cardUid || !event.deviceId) {
+        throw new Error('A pulled review event has an invalid identity or schema version.');
+      }
+      const duplicate = unique.get(event.eventId);
+      if (duplicate && payload(duplicate) !== payload(event)) {
+        throw new Error(`Conflicting payloads share review event ID ${event.eventId}.`);
+      }
+      if (!duplicate) unique.set(event.eventId, event);
+    }
+    if (!unique.size) return 0;
+
+    let added = 0;
+    this.applyingRemote = true;
+    try {
+      this.transact(
+        'Apply review events',
+        () => {
+          for (const event of unique.values()) {
+            const existing = this.events.get(event.eventId);
+            if (existing && payload(existing) !== payload(event)) {
+              throw new Error(`Conflicting payloads share review event ID ${event.eventId}.`);
+            }
+            if (!existing) added++;
+            if (!existing || existing.delivery !== 'acked') {
+              this.putEvent({ ...(existing ?? event), delivery: 'acked' });
+            }
+          }
+          this.replayStoredEventsFor(new Set([...unique.values()].map((event) => event.cardUid)));
+        },
+        { undoable: false },
+      );
+    } finally {
+      this.applyingRemote = false;
+    }
+    await this.flush();
+    return added;
+  }
+
+  /** Replays already-stored events after cards or decks arrive in a later pull page. */
+  async replayStoredEvents(): Promise<number> {
+    let updated = 0;
+    this.applyingRemote = true;
+    try {
+      this.transact(
+        'Replay stored review events',
+        () => {
+          updated = this.replayStoredEventsFor(new Set([...this.events.values()].map((event) => event.cardUid)));
+        },
+        { undoable: false },
+      );
+    } finally {
+      this.applyingRemote = false;
+    }
+    await this.flush();
+    return updated;
+  }
+
+  private replayStoredEventsFor(cardUids: Set<string>): number {
+    let updated = 0;
+    const deckIdsByUid = new Map([...this.decks.values()].map((deck) => [deck.uid, deck.id]));
+    for (const uid of cardUids) {
+      const card = [...this.cards.values()].find((candidate) => candidate.uid === uid);
+      if (!card) continue;
+      const events = [...this.events.values()].filter((event) => event.cardUid === uid);
+      if (!events.length || events.some((event) => !deckIdsByUid.has(event.deckUid))) continue;
+      const replay = replayReviewEvents(card, events, (event) => deckIdsByUid.get(event.deckUid)!);
+      if (JSON.stringify(replay.card) !== JSON.stringify(card)) {
+        this.put('cards', replay.card);
+        updated++;
+      }
+      const existingByEventId = new Map([...this.revlog.values()].map((row) => [row.eventId, row]));
+      for (const replayed of replay.revlogs) {
+        const existing = existingByEventId.get(replayed.eventId);
+        const row: Revlog = {
+          ...replayed,
+          id: existing?.id ?? this.newId(),
+          cardId: card.id,
+        };
+        if (!existing || JSON.stringify(existing) !== JSON.stringify(row)) {
+          this.put('revlog', row);
+          existingByEventId.set(row.eventId, row);
+        }
+      }
+    }
+    return updated;
   }
 
   // ---------- time ----------
