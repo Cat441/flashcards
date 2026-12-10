@@ -44,7 +44,7 @@
  *   by wall clock.
  */
 import type { Collection } from '../core/collection';
-import { SCHEMA_VERSION, type Deck, type Note, type ReviewEvent, type SyncConflict } from '../core/types';
+import { SCHEMA_VERSION, type Note, type ReviewEvent, type SyncConflict } from '../core/types';
 import type { SyncClientLike, SyncStatus } from './client';
 import {
   FirestoreTransportError,
@@ -455,7 +455,7 @@ export class FirestoreSyncClient implements SyncClientLike {
   }
 
   private recordToWire(store: string, data: unknown): Record<string, unknown> {
-    const record = { ...(data as Record<string, unknown>), updatedBy: this.col.deviceId, v: SCHEMA_VERSION };
+    const record: Record<string, unknown> = { ...(data as Record<string, unknown>), updatedBy: this.col.deviceId, v: SCHEMA_VERSION };
     if (store === 'decks') {
       // Deck.today counters are derived from the event log, never synced
       // as deck writes (§13.1): N deck writes per review, all contending
