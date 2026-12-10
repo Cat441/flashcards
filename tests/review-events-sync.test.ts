@@ -130,7 +130,8 @@ describe('remote review event application', () => {
     const newCard = col.cardsOfNote(note.id)[0];
 
     col.repositionNew([newCard.id], 123);
-    expect([...col.events.values()].at(-1)?.manual).toMatchObject({ action: 'patch', patch: { due: 123 } });
+    const afterReposition = [...col.events.values()];
+    expect(afterReposition[afterReposition.length - 1]?.manual).toMatchObject({ action: 'patch', patch: { due: 123 } });
 
     col.bury([newCard.id]);
     const beforeRollover = [...col.events.values()].length;
@@ -138,7 +139,7 @@ describe('remote review event application', () => {
     col.checkDayRollover();
     const events = [...col.events.values()].sort((a, b) => a.deviceSequence - b.deviceSequence);
     expect(events).toHaveLength(beforeRollover + 1);
-    expect(events.at(-1)?.manual).toMatchObject({
+    expect(events[events.length - 1]?.manual).toMatchObject({
       action: 'patch',
       patch: { buried: 0, buriedDay: null },
     });
