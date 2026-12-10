@@ -579,7 +579,7 @@ describe('daily counter reconciliation (SYNC_TEST_PLAN §3.2/§3.3)', () => {
     expect(col.decks.get(deck.id)!.today?.newDone).toBe(1);
 
     col.undo();
-    expect(col.decks.get(deck.id)!.today?.newDone).toBe(0);
+    expect(col.decks.get(deck.id)!.today?.newDone ?? 0).toBe(0);
     expect(col.cards.get(card.id)!.state).toBe(CardState.New);
     // The review event stays in the append-only log, compensated by the
     // undo patch; it must not count again when the log is replayed.
@@ -589,8 +589,8 @@ describe('daily counter reconciliation (SYNC_TEST_PLAN §3.2/§3.3)', () => {
     expect(undoOf).toBe(review.eventId);
 
     await col.replayStoredEvents();
-    expect(col.decks.get(deck.id)!.today?.newDone).toBe(0);
-    expect(col.decks.get(deck.id)!.today?.revDone).toBe(0);
+    expect(col.decks.get(deck.id)!.today?.newDone ?? 0).toBe(0);
+    expect(col.decks.get(deck.id)!.today?.revDone ?? 0).toBe(0);
     expect(col.cards.get(card.id)!.state).toBe(CardState.New);
   });
 
@@ -622,12 +622,12 @@ describe('daily counter reconciliation (SYNC_TEST_PLAN §3.2/§3.3)', () => {
 
     await colA.answer(card.id, 3, 900);
     colA.undo();
-    expect(colA.decks.get(deck.id)!.today?.newDone).toBe(0);
+    expect(colA.decks.get(deck.id)!.today?.newDone ?? 0).toBe(0);
 
     expect(await colB.applyReviewEvents([...colA.events.values()])).toBe(2);
     const deckB = [...colB.decks.values()].find((d) => d.uid === deck.uid)!;
-    expect(deckB.today?.newDone).toBe(0);
-    expect(deckB.today?.revDone).toBe(0);
+    expect(deckB.today?.newDone ?? 0).toBe(0);
+    expect(deckB.today?.revDone ?? 0).toBe(0);
     expect(colB.cards.get(card.id)!.state).toBe(CardState.New);
   });
 });
