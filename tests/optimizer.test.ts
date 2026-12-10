@@ -157,6 +157,10 @@ describe('evaluate / optimize', () => {
     expect(() => optimize(tiny)).toThrow(/Not enough review history to optimize/);
   });
 
+  // The optimizer run takes ~4-5s on CI runners, right at Vitest's 5s default
+  // timeout (5.2s on the main run, 4.3s on the branch run, identical results).
+  // Give this test headroom; the ms < 10_000 assertion below stays the real
+  // bound on optimizer speed, so a genuine slowdown still fails.
   it('reduces the log loss versus the defaults and respects the bounds', () => {
     const progress: number[] = [];
     const t0 = Date.now();
@@ -178,7 +182,7 @@ describe('evaluate / optimize', () => {
     expect(evaluate(res.w, data).logLoss).toBeCloseTo(res.after, 6);
     expect(progress.at(-1)).toBe(1);
     expect(ms).toBeLessThan(10_000);
-  });
+  }, 15_000);
 
   it('stops early on request and still returns usable weights', () => {
     let calls = 0;
