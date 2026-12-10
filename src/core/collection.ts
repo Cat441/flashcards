@@ -21,7 +21,7 @@ import { builtinNotetypes } from './notetypes';
 import { cardOrdinals } from './template';
 import { compileSearch, type SearchEnv } from './search';
 import { difficultyShifted, normalizeWeights, retrievability } from './fsrs';
-import { replayReviewEvents } from './replay';
+import { ReplayBaseConflictError, compensatedEventIds, replayReviewEvents, type ReplayResult } from './replay';
 import { orderByDeviceStream } from './event-order';
 
 export const DEFAULT_DECK_ID = 1;
@@ -770,7 +770,9 @@ export class Collection {
           (patch as Record<string, unknown>)[field] = compensated[field] === undefined ? null : compensated[field];
         }
       }
-      this.recordManualEvent(event.result.card, this.cards.get(compensated.id)!, { action: 'patch', patch }, now);
+      this.recordManualEvent(event.result.card, this.cards.get(compensated.id)!, { action: 'patch', patch, undoOfEventId: event.eventId }, now);
+      const compensatedCard = this.cards.get(compensated.id);
+      if (compensatedCard) this.reconcileLeechTagForCard(compensatedCard);
     }
 
     this.emit();
@@ -982,19 +984,67 @@ export class Collection {
           existingByEventId.set(row.eventId, row);
         }
       }
-      if (replay.leechEventIds.length) {
-        const note = this.notes.get(card.noteId);
-        if (note && !note.tags.some((tag) => tag.toLowerCase() === 'leech')) {
-          const latestLeech = replay.leechEventIds
-            .map((eventId) => this.events.get(eventId))
-            .filter((event): event is ReviewEvent => !!event)
-            .reduce((latest, event) => Math.max(latest, event.occurredAt), 0);
-          this.put('notes', { ...note, tags: [...note.tags, 'leech'], mod: latestLeech || note.mod });
-        }
-      }
+      this.reconcileLeechTag(card, replay);
     }
     this.reconcileTodayCounters();
     return updated;
+  }
+
+  /**
+   * Adds or removes the leech tag on a note from a card's replayed events.
+   * A tag is removed only when a leech event for this card was compensated
+   * by undo and no sibling card of the note still has an uncompensated
+   * leech review; a manually-added tag survives when no leech event exists
+   * for this card at all.
+   */
+  private reconcileLeechTag(card: Card, replay: ReplayResult) {
+    const note = this.notes.get(card.noteId);
+    if (!note) return;
+    if (replay.leechEventIds.length) {
+      if (!note.tags.some((tag) => tag.toLowerCase() === 'leech')) {
+        const latestLeech = replay.leechEventIds
+          .map((eventId) => this.events.get(eventId))
+          .filter((event): event is ReviewEvent => !!event)
+          .reduce((latest, event) => Math.max(latest, event.occurredAt), 0);
+        this.put('notes', { ...note, tags: [...note.tags, 'leech'], mod: latestLeech || note.mod });
+      }
+      return;
+    }
+    if (!replay.compensatedLeechEventIds.length) return;
+    if (!note.tags.some((tag) => tag.toLowerCase() === 'leech')) return;
+    const compensated = compensatedEventIds([...this.events.values()]);
+    const siblingHasLeech = [...this.events.values()].some((event) => {
+      if (event.kind !== 'review' || !event.result.leech || compensated.has(event.eventId)) return false;
+      const sibling = [...this.cards.values()].find((c) => c.uid === event.cardUid);
+      return !!sibling && sibling.noteId === card.noteId && sibling.uid !== card.uid;
+    });
+    if (siblingHasLeech) return;
+    const latestCompensated = replay.compensatedLeechEventIds
+      .map((eventId) => this.events.get(eventId))
+      .filter((event): event is ReviewEvent => !!event)
+      .reduce((latest, event) => Math.max(latest, event.occurredAt), 0);
+    this.put('notes', {
+      ...note,
+      tags: note.tags.filter((tag) => tag.toLowerCase() !== 'leech'),
+      mod: latestCompensated || note.mod,
+    });
+  }
+
+  /**
+   * Replays one card's stored events and reconciles its leech tag. Used
+   * after undo appends a compensation event; a divergent base state leaves
+   * the tag for the next successful replay instead of failing the undo.
+   */
+  private reconcileLeechTagForCard(card: Card) {
+    const deckIdsByUid = new Map([...this.decks.values()].map((deck) => [deck.uid, deck.id]));
+    const events = [...this.events.values()].filter((event) => event.cardUid === card.uid);
+    if (!events.length || events.some((event) => !deckIdsByUid.has(event.deckUid))) return;
+    try {
+      const replay = replayReviewEvents(card, events, (event) => deckIdsByUid.get(event.deckUid)!);
+      this.reconcileLeechTag(card, replay);
+    } catch (error) {
+      if (!(error instanceof ReplayBaseConflictError)) throw error;
+    }
   }
 
   /**

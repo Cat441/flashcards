@@ -26,6 +26,8 @@ export interface ReplayResult {
   revlogs: Revlog[];
   eventIds: string[];
   leechEventIds: string[];
+  /** Leech reviews that were later compensated by an undo patch. */
+  compensatedLeechEventIds: string[];
   /** True when a review event was skipped for an unsupported scheduler version. */
   schedVersionBlocked: boolean;
   /** Review events skipped by the scheduler-version gate, in replay order. */
@@ -165,6 +167,15 @@ function recomputeReview(card: Card, event: ReviewEvent): { card: Card; revlog: 
   return { card: next, revlog, leech: outcome.leech };
 }
 
+/** Event IDs undone by a manual patch compensation in the log. */
+export function compensatedEventIds(events: ReviewEvent[]): Set<string> {
+  const ids = new Set<string>();
+  for (const event of events) {
+    if (event.manual?.action === 'patch' && event.manual.undoOfEventId) ids.add(event.manual.undoOfEventId);
+  }
+  return ids;
+}
+
 /**
  * Rebuilds one card's scheduling state from its event history.
  *
@@ -199,7 +210,7 @@ export function replayReviewEvents(
   }
   const events = orderByLamport([...unique.values()]);
   if (!events.length) {
-    return { card: localCard, revlogs: [], eventIds: [], leechEventIds: [], schedVersionBlocked: false, blockedEventIds: [], deleted: false };
+    return { card: localCard, revlogs: [], eventIds: [], leechEventIds: [], compensatedLeechEventIds: [], schedVersionBlocked: false, blockedEventIds: [], deleted: false };
   }
   // A delete event is terminal: the card leaves the live set and no later
   // event resurrects it. The loop still runs so every event keeps its
@@ -218,6 +229,9 @@ export function replayReviewEvents(
   card.rev = minBaseRev;
   const revlogs: Revlog[] = [];
   const leechEventIds: string[] = [];
+  const compensatedLeechEventIds: string[] = [];
+  // A leech review undone by a patch compensation no longer marks the note.
+  const compensated = compensatedEventIds(events);
   const blockedEventIds: string[] = [];
   // Once a review is blocked by its scheduler version, every later review
   // is unreplayable too: its recompute would run from the frozen state
@@ -265,7 +279,10 @@ export function replayReviewEvents(
     // Preserve those gaps while ensuring concurrent events still advance once.
     next.rev = Math.max(previous.rev + 1, event.baseRev + 1);
     next.mod = event.occurredAt;
-    if (leech) leechEventIds.push(event.eventId);
+    if (leech) {
+      if (compensated.has(event.eventId)) compensatedLeechEventIds.push(event.eventId);
+      else leechEventIds.push(event.eventId);
+    }
     if (revlog) {
       revlog.id = event.result.revlog!.id;
       revlog.cardId = localCard.id;
@@ -284,6 +301,7 @@ export function replayReviewEvents(
     revlogs,
     eventIds: events.map((event) => event.eventId),
     leechEventIds,
+    compensatedLeechEventIds,
     schedVersionBlocked: blockedEventIds.length > 0,
     blockedEventIds,
     deleted,

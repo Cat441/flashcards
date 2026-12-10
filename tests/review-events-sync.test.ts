@@ -569,3 +569,51 @@ describe('daily counter reconciliation (SYNC_TEST_PLAN §3.2/§3.3)', () => {
     expect(repaired.revExtra).toBe(3);
   });
 });
+
+describe('leech tag after undo (SYNC_TEST_PLAN §6)', () => {
+  async function makeLeechDevice() {
+    const made = await makeCollection();
+    made.col.saveConfig({ ...made.col.configFor(made.card.deckId), leechThreshold: 1, leechAction: 'suspend', relearnSteps: [] });
+    await made.col.flush();
+    return made;
+  }
+
+  it('undoing a leech review removes the tag locally and on a second device; re-leech re-adds it', async () => {
+    const { col: colA, card: base, persistence: pA } = await makeLeechDevice();
+    const deviceB = await loadDevice(cloneBaseRows(pA));
+    const colB = deviceB.col;
+
+    await colA.answer(base.id, 1, 900);
+    expect(colA.hasTag(base.noteId, 'leech')).toBe(true);
+    const reviewEvent = [...colA.events.values()].find((e) => e.kind === 'review')!;
+    expect(reviewEvent.result.leech).toBe(true);
+
+    colA.undo();
+    expect(colA.hasTag(base.noteId, 'leech')).toBe(false);
+    expect(colA.cards.get(base.id)!.suspended).toBe(false);
+    expect(colA.events.size).toBe(2);
+
+    // B applies both events and never gets the tag.
+    expect(await colB.applyReviewEvents([...colA.events.values()])).toBe(2);
+    expect(colB.hasTag(base.noteId, 'leech')).toBe(false);
+    expect(colB.cards.get(base.id)!.suspended).toBe(false);
+
+    // Re-leeching re-adds the tag on both devices.
+    await colA.answer(base.id, 1, 900);
+    expect(colA.hasTag(base.noteId, 'leech')).toBe(true);
+    const releech = [...colA.events.values()].filter((e) => e.kind === 'review').at(-1)!;
+    expect(await colB.applyReviewEvents([releech])).toBe(1);
+    expect(colB.hasTag(base.noteId, 'leech')).toBe(true);
+  });
+
+  it('a manually-added leech tag survives replay when no leech event exists for the card', async () => {
+    const { col, card: base } = await makeCollection();
+    const note = col.notes.get(base.noteId)!;
+    col.bulk('Add leech tag', (api) => {
+      api.putNote({ ...note, tags: [...note.tags, 'leech'] });
+    });
+    expect(col.hasTag(base.noteId, 'leech')).toBe(true);
+    await col.replayStoredEvents();
+    expect(col.hasTag(base.noteId, 'leech')).toBe(true);
+  });
+});
