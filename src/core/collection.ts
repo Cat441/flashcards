@@ -909,7 +909,16 @@ export class Collection {
   }
 
   recordSyncConflict(conflict: SyncConflict) {
-    this.syncConflicts = [...this.syncConflicts.filter((c) => c.id !== conflict.id), conflict];
+    // One open conflict per (store, uid, field): a re-pull re-merges the
+    // same remote doc and would otherwise record the same conflict again
+    // under a fresh id on every sync. A later edit refreshes the recorded
+    // values by replacing the open entry.
+    this.syncConflicts = [
+      ...this.syncConflicts.filter(
+        (c) => c.id === conflict.id || !(c.status === 'open' && c.store === conflict.store && c.uid === conflict.uid && c.field === conflict.field),
+      ),
+      conflict,
+    ];
     this.queuePut('meta', 'syncConflicts', { key: 'syncConflicts', value: this.syncConflicts });
     this.scheduleFlush();
   }
