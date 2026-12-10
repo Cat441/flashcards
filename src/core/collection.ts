@@ -619,15 +619,15 @@ export class Collection {
 
     for (const [store, records] of entry.before) {
       for (const [id, previous] of records) {
-        const current = this.mapFor(store).get(id);
+        const currentRevlog = store === 'revlog' ? this.revlog.get(id as number) : undefined;
         // Review history is append-only. Undo is represented by a compensating
         // manual event; it never removes the original event or its revlog row.
         if (store === 'events' && previous === undefined && createdEventIds.has(String(id))) continue;
         if (
           store === 'revlog' &&
           previous === undefined &&
-          current &&
-          createdEventIds.has((current as Revlog).eventId)
+          currentRevlog &&
+          createdEventIds.has(currentRevlog.eventId)
         ) continue;
         // Never roll back the per-device event sequence after an event has been
         // written. The compensation receives the next sequence number.
