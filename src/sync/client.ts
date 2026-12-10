@@ -26,6 +26,12 @@ export class SyncClient {
    * discards its results instead of applying them (design §12 step 3).
    */
   private generation = 0;
+  /**
+   * Set by stop(). sync() refuses to start a run on a stopped client, so a
+   * timer firing in the teardown window cannot sync against the disposed
+   * collection / closed database.
+   */
+  private stopped = false;
 
   constructor(
     private col: Collection,
@@ -35,9 +41,11 @@ export class SyncClient {
   /**
    * Stops any in-flight run: its acks and pulled rows are discarded, never
    * applied to another account's collection. The client is not reused after
-   * this; the account session creates a fresh one per account.
+   * this; the account session creates a fresh one per account. sync() on a
+   * stopped client is a no-op.
    */
   stop() {
+    this.stopped = true;
     this.generation++;
     this.again = false;
     this.set({ state: 'disabled' });
@@ -55,6 +63,7 @@ export class SyncClient {
 
   /** Runs a sync; concurrent calls coalesce into one follow-up run. */
   sync(): Promise<void> {
+    if (this.stopped) return Promise.resolve();
     if (this.running) {
       this.again = true;
       return this.running;
