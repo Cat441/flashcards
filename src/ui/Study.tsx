@@ -9,18 +9,25 @@ import { CardView, replayAudio } from './CardView';
 import { actionSheet, choose, confirm, Icon, prompt } from './components';
 import { NoteEditor } from './Editor';
 import { CardInfo } from './CardInfo';
+import { GuidedTour, TOUR_STEPS } from './GuidedTour';
 
 const RATING_NAMES: Record<Rating, string> = { 1: 'Again', 2: 'Hard', 3: 'Good', 4: 'Easy' };
 const RATING_CLASS: Record<Rating, string> = { 1: 'again', 2: 'hard', 3: 'good', 4: 'easy' };
 const MAX_ANSWER_MS = 60_000;
 
-export function Study({ deckId }: { deckId: number }) {
+export function Study({ deckId, tourNonce = 0, onTourConsumed, onTourActiveChange }: { deckId: number; tourNonce?: number; onTourConsumed?: () => void; onTourActiveChange?: (active: boolean) => void }) {
   useCol();
   const session = useMemo<StudySession>(() => col.startSession(deckId), [deckId]);
   // Refs mirror the state so key presses arriving before a re-render see current values.
   const nextRef = useRef<NextCard | null>(null);
   if (!nextRef.current) nextRef.current = col.nextCard(session);
   const showRef = useRef(false);
+  // Guided tour state: null when the tour is not running.
+  const [tourStep, setTourStep] = useState<number | null>(null);
+  const tourStepRef = useRef<number | null>(null);
+  tourStepRef.current = tourStep;
+  // Set once the tour has started, so it is never re-triggered in this session.
+  const tourStartedRef = useRef(false);
   const [, bump] = useState(0);
   const setNext = (n: NextCard) => {
     nextRef.current = n;
@@ -30,6 +37,10 @@ export function Study({ deckId }: { deckId: number }) {
     showRef.current = v;
     bump((x) => x + 1);
   };
+  // The guided tour drives the card face: steps 1, 2 and 7 show the
+  // question, steps 3-6 the answer, so each step's target is on screen
+  // in the same render the step appears.
+  if (tourStep !== null) showRef.current = TOUR_STEPS[tourStep].cardState === 'back';
   const next = nextRef.current;
   const showAnswer = showRef.current;
   // One intent id per card showing: a re-fired rating for the same tap
@@ -112,6 +123,52 @@ export function Study({ deckId }: { deckId: number }) {
   };
 
   const withUndo = (msg: string) => toast(msg, { label: 'Undo', run: undo });
+
+  const endTour = (reason: 'finished' | 'skipped') => {
+    setTourStep(null);
+    setShowAnswer(false);
+    col.saveSettings({ tutorialSeen: true });
+    toast(
+      reason === 'finished'
+        ? 'Tour finished. The study screen is yours.'
+        : 'Tour skipped. Replay it any time from Settings.',
+    );
+  };
+
+  // Guided tour, first run: the first study session with a card shows it
+  // once, then never again on its own. tourStartedRef keeps a later card
+  // in this session from re-triggering it after it ends.
+  useEffect(() => {
+    if (tourStep !== null || tourStartedRef.current) return;
+    if (col.settings.tutorialSeen || next.kind !== 'card') return;
+    tourStartedRef.current = true;
+    setTourStep(0);
+  }, [next.kind, tourStep]);
+
+  // Guided tour, replay from Settings: App bumps tourNonce and navigates
+  // here. Only starts when there is a card to point at. The request is
+  // consumed either way, so reopening the deck later does not replay it.
+  useEffect(() => {
+    if (!tourNonce) return;
+    if (tourStep !== null) {
+      onTourConsumed?.();
+      return;
+    }
+    if (next.kind !== 'card') {
+      toast('Nothing to study in this deck right now. Open a deck with cards due to take the tour.');
+      onTourConsumed?.();
+      return;
+    }
+    tourStartedRef.current = true;
+    setTourStep(0);
+    onTourConsumed?.();
+  }, [tourNonce, next.kind, tourStep, onTourConsumed]);
+
+  // Tell App when the tour is running, so it can hide the storage banner
+  // only while the tour points at the navbar.
+  useEffect(() => {
+    onTourActiveChange?.(tourStep !== null);
+  }, [tourStep, onTourActiveChange]);
 
   const actions = {
     bury: () => {
@@ -213,6 +270,7 @@ export function Study({ deckId }: { deckId: number }) {
   // Keyboard shortcuts (desktop).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (tourStepRef.current !== null) return;
       if (overlay || document.querySelector('.backdrop')) return;
       const t = e.target as HTMLElement;
       if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
@@ -330,7 +388,7 @@ export function Study({ deckId }: { deckId: number }) {
 
   const queue = next.kind === 'card' ? next.queue : null;
   const countEl = (
-    <div class="study-counts" aria-label="Remaining new, learning and review cards">
+    <div class="study-counts" data-tour="counts" aria-label="Remaining new, learning and review cards">
       <span class={`c-new ${queue === 'new' ? 'cur' : ''}`}>{counts.new}</span>
       <span class={`c-learn ${queue === 'learn' ? 'cur' : ''}`}>{counts.learn}</span>
       <span class={`c-review ${queue === 'review' ? 'cur' : ''}`}>{counts.review}</span>
@@ -348,8 +406,8 @@ export function Study({ deckId }: { deckId: number }) {
             Done
           </button>
         </div>
-        <h1>{col.settings.showRemaining ? countEl : deck?.name.split('::').pop()}</h1>
-        <div class="right">
+        <h1>{col.settings.showRemaining || tourStep !== null ? countEl : deck?.name.split('::').pop()}</h1>
+        <div class="right" data-tour="headerActions">
           <button class="icon-btn" onClick={undo} disabled={!col.undoLabel} aria-label="Undo" title="Undo (u)">
             <Icon name="undo" />
           </button>
@@ -363,6 +421,7 @@ export function Study({ deckId }: { deckId: number }) {
         <>
           <div
             class="card-area"
+            data-tour="card"
             ref={areaRef}
             onPointerDown={onPointerDown}
             onPointerMove={onPointerMove}
@@ -394,9 +453,9 @@ export function Study({ deckId }: { deckId: number }) {
             )}
           </div>
           <div class="answer-bar">
-            <div class="inner">
+            <div class="inner" data-tour="gradeRow">
               {!showAnswer ? (
-                <button class="btn primary show-btn" onClick={() => setShowAnswer(true)}>
+                <button class="btn primary show-btn" data-tour="showAnswer" onClick={() => setShowAnswer(true)}>
                   Show Answer
                 </button>
               ) : previews === null ? (
@@ -410,7 +469,7 @@ export function Study({ deckId }: { deckId: number }) {
               ) : (
                 ([1, 2, 3, 4] as Rating[]).map((r) => (
                   <button class={`rate-btn ${RATING_CLASS[r]}`} onClick={() => answer(r)} title={`${RATING_NAMES[r]} (${r})`}>
-                    {col.settings.showIntervals && <small>{formatInterval(previews[r].secs)}</small>}
+                    {col.settings.showIntervals || tourStep !== null ? <small>{formatInterval(previews[r].secs)}</small> : null}
                     {RATING_NAMES[r]}
                   </button>
                 ))
@@ -441,6 +500,7 @@ export function Study({ deckId }: { deckId: number }) {
           </div>
         </div>
       )}
+      {tourStep !== null && <GuidedTour step={tourStep} onStep={setTourStep} onDone={endTour} />}
     </div>
   );
 }

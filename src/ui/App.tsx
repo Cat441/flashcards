@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'preact/hooks';
-import { useRoute, useToast, applyTheme, col, useStorageStatus } from './state';
+import { useCallback, useEffect, useState } from 'preact/hooks';
+import { useRoute, useToast, applyTheme, col, navigate, toast, useStorageStatus } from './state';
 import { Icon } from './components';
 import { DeckList } from './DeckList';
 import { Study } from './Study';
@@ -12,7 +12,6 @@ import { CustomStudy, FilteredDeckEditor } from './Filtered';
 import { NotetypeEditor, NotetypesScreen, TagsScreen } from './Manage';
 import { CardInfo } from './CardInfo';
 import { Stats } from './Stats';
-import { Tutorial } from './Tutorial';
 
 const TABS = [
   { path: '', icon: 'decks', label: 'Decks' },
@@ -27,10 +26,22 @@ export function App() {
   const [toastState, closeToast] = useToast();
   const { status: storageStatus, dismissed: storageDismissed, dismiss: dismissStorage } = useStorageStatus();
   const [head, a, b] = route.path;
-  const [showTutorial, setShowTutorial] = useState(!col.settings.tutorialSeen);
-  const dismissTutorial = () => {
-    col.saveSettings({ tutorialSeen: true });
-    setShowTutorial(false);
+  // Bumped to replay the guided tour from Settings; Study starts it when
+  // it mounts (or is already showing the deck).
+  const [tourNonce, setTourNonce] = useState(0);
+  const consumeTour = useCallback(() => setTourNonce(0), []);
+  const [tourActive, setTourActive] = useState(false);
+  const replayTutorial = () => {
+    const deck = col.sortedDecks().find((d) => {
+      const c = col.counts(d.id);
+      return c.new + c.learn + c.review > 0;
+    });
+    if (!deck) {
+      toast('Add or import a deck first, then open it to take the tour.');
+      return;
+    }
+    setTourNonce((n) => n + 1);
+    navigate(`study/${deck.id}`);
   };
 
   useEffect(() => {
@@ -51,7 +62,7 @@ export function App() {
       screen = <DeckList />;
       break;
     case 'study':
-      screen = <Study key={a} deckId={Number(a)} />;
+      screen = <Study key={a} deckId={Number(a)} tourNonce={tourNonce} onTourConsumed={consumeTour} onTourActiveChange={setTourActive} />;
       break;
     case 'browse':
       screen = <Browse />;
@@ -69,7 +80,7 @@ export function App() {
       screen = <Stats />;
       break;
     case 'settings':
-      screen = <SettingsScreen onShowTutorial={() => setShowTutorial(true)} />;
+      screen = <SettingsScreen onShowTutorial={replayTutorial} />;
       break;
     case 'import':
       screen = <ImportScreen />;
@@ -110,10 +121,14 @@ export function App() {
     matchMedia('(display-mode: standalone)').matches ||
     (navigator as Navigator & { standalone?: boolean }).standalone === true;
   const showStorageWarning = storageStatus && (!storageStatus.persisted || (isIOS && !isStandalone));
+  // The banner sits above the fixed study screen and covers its navbar
+  // (Done, counts, undo), which the guided tour points at; it waits while
+  // the tour is running and returns when the tour ends.
+  const showBanner = showStorageWarning && !(head === 'study' && tourActive);
   const hideTabs = head === 'study' || head === 'add' || head === 'edit';
   return (
     <>
-      {storageStatus && showStorageWarning && !storageDismissed && (
+      {storageStatus && showBanner && !storageDismissed && (
         <div class="storage-banner" role="alert">
           <span>
             {!storageStatus.persisted && <>This browser has not granted persistent storage, so it may evict local data under storage pressure. </>}
@@ -127,7 +142,6 @@ export function App() {
         </div>
       )}
       {screen}
-      {showTutorial && <Tutorial onDone={dismissTutorial} />}
       {!hideTabs && (
         <nav class="tabbar" aria-label="Main">
           <div class="tabbar-inner">

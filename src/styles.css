@@ -267,3 +267,28 @@ pre.code { white-space: pre-wrap; font-size: 12.5px; background: var(--bg-sunk);
 @media (hover: hover) {
   .row:hover { background: color-mix(in srgb, var(--bg-sunk) 60%, transparent); }
 }
+
+/* ---------- guided tour ---------- */
+.tour-blocker { position: fixed; inset: 0; z-index: 70; }
+.tour-spotlight { position: fixed; z-index: 71; pointer-events: none; border: 2.5px solid #fff; box-shadow: 0 0 0 9999px rgb(10 18 30 / .62); transition: top .38s ease, left .38s ease, width .38s ease, height .38s ease; }
+:root[data-theme='dark'] .tour-spotlight { box-shadow: 0 0 0 9999px rgb(10 18 30 / .68); }
+.tour-spotlight::after { content: ''; position: absolute; inset: -7px; border: 2px solid rgb(255 255 255 / .8); border-radius: inherit; animation: tour-pulse 1.8s ease-out infinite; }
+@keyframes tour-pulse { 0% { transform: scale(1); opacity: .9; } 70% { transform: scale(1.045); opacity: 0; } 100% { transform: scale(1.045); opacity: 0; } }
+.tour-bubble { position: fixed; z-index: 72; background: var(--bg-elev); color: var(--fg); border: 1px solid var(--line); border-radius: 18px; padding: 18px 18px 14px; box-shadow: 0 16px 40px rgb(4 12 24 / .4); transition: top .38s ease, left .38s ease; }
+.tour-bubble .tour-step-label { font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: var(--fg-muted); }
+.tour-bubble h3 { margin: 6px 0; font-size: 17px; }
+.tour-bubble p { margin: 0 0 14px; line-height: 1.5; font-size: 15px; }
+.tour-arrow { position: absolute; width: 18px; height: 18px; background: var(--bg-elev); transform: translateX(-50%) rotate(45deg); }
+.tour-arrow-top { top: -9px; }
+.tour-arrow-bottom { bottom: -9px; }
+.tour-controls { display: flex; align-items: center; gap: 8px; }
+.tour-controls .btn { min-height: 44px; }
+.tour-skip { background: none; border: 0; color: var(--fg-muted); cursor: pointer; padding: 8px 4px; }
+.tour-dots { display: flex; gap: 2px; margin: 0 auto; }
+.tour-dot { width: 22px; height: 22px; display: flex; align-items: center; justify-content: center; background: none; border: 0; padding: 0; cursor: pointer; }
+.tour-dot span { display: block; width: 7px; height: 7px; border-radius: 50%; background: #c3d2e4; }
+.tour-dot span.active { background: var(--accent); }
+@media (prefers-reduced-motion: reduce) {
+  .tour-spotlight, .tour-bubble { transition: none; }
+  .tour-spotlight::after { animation: none; }
+}
