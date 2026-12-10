@@ -101,7 +101,7 @@ export function constrainedIvl(
   rand: number,
 ): number {
   const min = Math.max(1, Math.min(minimum, maxIvl));
-  if (!fuzz) return Math.max(1, Math.min(Math.round(raw), maxIvl));
+  if (!fuzz) return Math.max(min, Math.min(Math.round(raw), maxIvl));
   const [lower, upper] = constrainedFuzzBounds(raw, min, maxIvl);
   return Math.max(1, Math.min(Math.floor(lower + rand * (1 + upper - lower)), maxIvl));
 }
