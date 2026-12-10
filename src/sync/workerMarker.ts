@@ -9,9 +9,14 @@ export const WORKER_SYNC_META_NAME = 'worker-sync';
 
 export const WORKER_SYNC_META_TAG = `<meta name="${WORKER_SYNC_META_NAME}" content="1">`;
 
-/** Insert the Worker marker before `</head>`, or prepend it when there is no head close tag. Idempotent. */
+/** Insert the Worker marker before `</head>`, or after the `<html>` open tag when there is no head close tag (never before the doctype: that would put the page in quirks mode), or prepend it to a bare fragment. Idempotent. */
 export function injectWorkerSyncMarker(html: string): string {
   if (html.includes(WORKER_SYNC_META_TAG)) return html;
   if (html.includes('</head>')) return html.replace('</head>', `${WORKER_SYNC_META_TAG}</head>`);
+  const htmlTag = html.match(/<html[^>]*>/i);
+  if (htmlTag?.index !== undefined) {
+    const at = htmlTag.index + htmlTag[0].length;
+    return html.slice(0, at) + WORKER_SYNC_META_TAG + html.slice(at);
+  }
   return WORKER_SYNC_META_TAG + html;
 }

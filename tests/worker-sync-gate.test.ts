@@ -80,7 +80,12 @@ describe('injectWorkerSyncMarker', () => {
     expect(out).toBe('<!doctype html><html><head><title>x</title>' + WORKER_SYNC_META_TAG + '</head><body></body></html>');
   });
 
-  it('prepends the marker when there is no </head>', () => {
+  it('inserts after <html> when there is no </head>, never before the doctype', () => {
+    const html = '<!doctype html><html lang="en"><body>x</body></html>';
+    expect(injectWorkerSyncMarker(html)).toBe('<!doctype html><html lang="en">' + WORKER_SYNC_META_TAG + '<body>x</body></html>');
+  });
+
+  it('prepends the marker to a bare fragment', () => {
     expect(injectWorkerSyncMarker('<p>hi</p>')).toBe(WORKER_SYNC_META_TAG + '<p>hi</p>');
   });
 
