@@ -6,6 +6,8 @@ export type StoreName = (typeof STORES)[number];
 export interface Persistence {
   loadAll(): Promise<Record<StoreName, unknown[]>>;
   write(puts: Map<StoreName, Map<IDBValidKey, unknown>>, dels: Map<StoreName, Set<IDBValidKey>>): Promise<void>;
+  /** Atomically clears every store and replaces it with the supplied rows. */
+  replaceAll(puts: Map<StoreName, Map<IDBValidKey, unknown>>): Promise<void>;
   clear(): Promise<void>;
 }
 
@@ -52,6 +54,19 @@ export class IdbPersistence implements Persistence {
     await tx.done;
   }
 
+  async replaceAll(puts: Map<StoreName, Map<IDBValidKey, unknown>>) {
+    const db = await this.db;
+    const tx = db.transaction([...STORES], 'readwrite');
+    for (const s of STORES) {
+      const store = tx.objectStore(s);
+      void store.clear();
+      for (const value of puts.get(s)?.values() ?? []) void store.put(value);
+    }
+    // IndexedDB commits the clears and replacement rows together. If any
+    // write fails, the transaction aborts and the previous collection stays.
+    await tx.done;
+  }
+
   async clear() {
     const db = await this.db;
     const tx = db.transaction([...STORES], 'readwrite');
@@ -60,9 +75,10 @@ export class IdbPersistence implements Persistence {
   }
 }
 
-/** In-memory persistence for tests. */
+/** In-memory persistence for tests and staged collection replacement. */
 export class MemoryPersistence implements Persistence {
   data = new Map<StoreName, Map<IDBValidKey, unknown>>();
+  constructor(private cloneOnWrite = true) {}
   async loadAll() {
     const out = {} as Record<StoreName, unknown[]>;
     for (const s of STORES) out[s] = [...(this.data.get(s)?.values() ?? [])];
@@ -78,9 +94,21 @@ export class MemoryPersistence implements Persistence {
   async write(puts: Map<StoreName, Map<IDBValidKey, unknown>>, dels: Map<StoreName, Set<IDBValidKey>>) {
     for (const [s, m] of puts) {
       if (!this.data.has(s)) this.data.set(s, new Map());
-      for (const [k, v] of m) this.data.get(s)!.set(k, structuredClone(v));
+      for (const [k, v] of m) this.data.get(s)!.set(k, this.cloneOnWrite ? structuredClone(v) : v);
     }
     for (const [s, keys] of dels) for (const k of keys) this.data.get(s)?.delete(k);
+  }
+  async replaceAll(puts: Map<StoreName, Map<IDBValidKey, unknown>>) {
+    const next = new Map<StoreName, Map<IDBValidKey, unknown>>();
+    for (const s of STORES) {
+      const values = puts.get(s) ?? new Map<IDBValidKey, unknown>();
+      next.set(
+        s,
+        new Map([...values].map(([key, value]) => [key, this.cloneOnWrite ? structuredClone(value) : value])),
+      );
+    }
+    // Swap only after every row has been cloned successfully.
+    this.data = next;
   }
   async clear() {
     this.data.clear();

@@ -13,7 +13,7 @@ import {
   type Settings,
   newUuid,
 } from './types';
-import type { Persistence, StoreName } from './db';
+import { STORES, type Persistence, type StoreName } from './db';
 import { dayOf, dayStart } from './time';
 import { DEFAULT_CONFIG, nextStates, type Outcome, type SchedContext, elapsedDays, currentMemory } from './scheduler';
 import { builtinNotetypes } from './notetypes';
@@ -1654,6 +1654,59 @@ export class Collection {
     const p = this.persistence as unknown as { getMedia?: (n: string) => Promise<Blob | undefined> };
     await this.flush();
     return p.getMedia?.(name);
+  }
+
+  /**
+   * Atomically replaces this collection with a fully prepared collection.
+   * The source must be staged and flushed before this is called. The live
+   * in-memory state is reloaded only after the persistence transaction commits.
+   */
+  async replaceWith(source: Collection) {
+    if (source === this) throw new Error('Cannot replace a collection with itself');
+    await this.flush();
+    await source.flush();
+
+    const all = await source.persistence.loadAll();
+    const puts = new Map<StoreName, Map<IDBValidKey, unknown>>();
+    for (const store of STORES) {
+      const rows = new Map<IDBValidKey, unknown>();
+      for (const value of all[store] ?? []) {
+        const record = value as Record<string, unknown>;
+        const key = store === 'meta' ? record.key : store === 'media' ? record.name : record.id;
+        if (typeof key !== 'string' && typeof key !== 'number') {
+          throw new Error(`Staged collection contains a row without a valid ${store} key`);
+        }
+        rows.set(key, value);
+      }
+      puts.set(store, rows);
+    }
+
+    // Persist all collection metadata even when a fresh staging collection
+    // has not needed to queue a particular meta row yet.
+    const meta = puts.get('meta')!;
+    meta.set('settings', { key: 'settings', value: source.settings });
+    meta.set('syncJournal', { key: 'syncJournal', value: [...source.syncJournal] });
+    meta.set('syncState', { key: 'syncState', value: source.syncState });
+    meta.set('device', { key: 'device', value: { deviceId: source.deviceId } });
+    meta.set('deviceSequence', { key: 'deviceSequence', value: source.deviceSequence });
+    meta.set('local', { key: 'local', value: source.localMeta });
+
+    // Some persistence implementations load media lazily. The staging
+    // collection used for backup restore is in-memory, but keep this method
+    // correct if its source exposes media names separately.
+    const mediaRows = puts.get('media')!;
+    for (const name of source.mediaNames) {
+      if (mediaRows.has(name)) continue;
+      const blob = await source.getMedia(name);
+      if (!blob) throw new Error(`Staged media "${name}" could not be read`);
+      mediaRows.set(name, { name, data: blob });
+    }
+
+    await this.persistence.replaceAll(puts);
+    this.undoStack = [];
+    this.answeredIntents.clear();
+    this.lastFlushError = null;
+    await this.load();
   }
 
   async wipe() {

@@ -5,7 +5,7 @@ import { checkFileSize } from '../importers/limits';
 import { NavBar, SelectRow, SwitchRow, confirm } from './components';
 import type { ImportResult } from '../importers/sqljs';
 import { DEFAULT_DECK_ID } from '../core/collection';
-import { NT_BASIC } from '../core/notetypes';
+import { NT_BASIC, builtinNotetypes } from '../core/notetypes';
 
 type Pending = { kind: 'csv'; name: string; text: string };
 
@@ -39,7 +39,17 @@ async function detectAndImport(file: File, onProgress: (m: string) => void): Pro
     const { isBackup, restoreBackup } = await import('../importers/backup');
     const parsed = JSON.parse(text);
     if (!isBackup(parsed)) throw new Error('This JSON file is not a backup from this app');
-    const replace = col.cards.size > 0 && (await confirm('Restore backup', 'Replace the whole collection with this backup? Choose Cancel to merge it in instead.', 'Replace', true));
+    const builtinUids = new Set(builtinNotetypes(Date.now()).map((notetype) => notetype.uid));
+    const hasExistingData =
+      col.cards.size > 0 ||
+      col.notes.size > 0 ||
+      col.revlog.size > 0 ||
+      col.decks.size > 1 ||
+      col.configs.size > 1 ||
+      col.mediaNames.size > 0 ||
+      [...col.notetypes.values()].some((notetype) => !builtinUids.has(notetype.uid)) ||
+      col.decks.get(DEFAULT_DECK_ID)?.name !== 'Default';
+    const replace = hasExistingData && (await confirm('Restore backup', 'Replace the whole collection with this backup? Choose Cancel to merge it in instead.', 'Replace', true));
     return restoreBackup(col, parsed, replace);
   }
   return { kind: 'csv', name: file.name, text };
