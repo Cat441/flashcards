@@ -117,6 +117,7 @@ function SyncGroup() {
     offline: 'Offline — changes are kept and sent later',
     auth: 'Sign-in required',
     error: 'Sync error',
+    quota: 'Sync paused — shared quota used up',
   };
   return (
     <>
@@ -124,18 +125,20 @@ function SyncGroup() {
       <div class="group">
         <Row
           sub={[st.email, st.lastSync ? `last sync ${new Date(st.lastSync).toLocaleTimeString()}` : '', st.message].filter(Boolean).join(' · ')}
-          value={col.syncJournal.size ? `${col.syncJournal.size} pending` : undefined}
+          value={col.pendingSyncCount() ? `${col.pendingSyncCount()} pending` : undefined}
         >
           {label[st.state]}
         </Row>
         <Row onClick={() => (st.state === 'auth' ? location.reload() : void syncClient.sync())}>
           <span style="color:var(--accent)">{st.state === 'auth' ? 'Sign in again' : 'Sync now'}</span>
         </Row>
-        <Row onClick={() => void reloadServerContent()}>
-          <span style="color:var(--accent)">Reload deck content from server</span>
-        </Row>
+        {syncClient.kind === 'worker' && (
+          <Row onClick={() => void reloadServerContent()}>
+            <span style="color:var(--accent)">Reload deck content from server</span>
+          </Row>
+        )}
       </div>
-      <p class="group-footer">Reviews, scheduling, flags, deck options and settings sync to your account. Card content comes from the server database.</p>
+      <p class="group-footer">Reviews, scheduling, flags, deck options and settings sync to your account.{syncClient.kind === 'worker' ? ' Card content comes from the server database.' : ' Card content syncs through Firestore.'}</p>
     </>
   );
 }

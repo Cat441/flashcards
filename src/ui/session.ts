@@ -29,7 +29,9 @@ import { IdbPersistence, MemoryPersistence, STORES, type Persistence, type Store
 import { LEGACY_DB_NAME, accountDbName } from '../core/accounts';
 import { deviceMeta, type DeviceMetaLike } from '../core/deviceMeta';
 import { createAuthProvider, friendlyAuthError, type AuthProvider, type AuthUser } from '../core/auth';
-import { SyncClient, httpTransport } from '../sync/client';
+import { SyncClient, httpTransport, type SyncClientLike } from '../sync/client';
+import { FirestoreSyncClient } from '../sync/firestoreTransport';
+import { isFirebaseConfigured } from '../firebase';
 
 export type SessionStatus = 'loading' | 'local' | 'signed-in' | 'signed-out';
 
@@ -47,7 +49,7 @@ export interface SessionDeps {
   /** Creates persistence for a named IndexedDB database (production: IdbPersistence). */
   createPersistence?: (dbName: string) => Persistence;
   /** Called whenever the current collection (and its sync client) changes. */
-  onReplace?: (col: Collection, client: SyncClient) => void;
+  onReplace?: (col: Collection, client: SyncClientLike) => void;
 }
 
 function rowsToPuts(rows: Record<StoreName, unknown[]>): Map<StoreName, Map<IDBValidKey, unknown>> {
@@ -77,7 +79,7 @@ export class AccountSession {
   private createPersistence: (dbName: string) => Persistence;
   private onReplace: SessionDeps['onReplace'];
   private current: SessionSnapshot;
-  private syncClientInstance: SyncClient;
+  private syncClientInstance: SyncClientLike;
   private initDone = false;
   /** Serialises transitions so a listener event can never interleave with an explicit sign-in/out. */
   private transition: Promise<void> = Promise.resolve();
@@ -108,7 +110,7 @@ export class AccountSession {
     return this.current.status;
   }
 
-  get syncClient(): SyncClient {
+  get syncClient(): SyncClientLike {
     return this.syncClientInstance;
   }
 
@@ -132,7 +134,14 @@ export class AccountSession {
 
   private replace(snapshot: SessionSnapshot): void {
     this.current = snapshot;
-    this.syncClientInstance = new SyncClient(snapshot.col, httpTransport);
+    // A signed-in account with Firebase configured syncs through Firestore
+    // (issue #34); every other session keeps the Worker transport, and a
+    // local-only session keeps a client that never fires (startServerSync
+    // returns early when neither path applies).
+    this.syncClientInstance =
+      snapshot.user && isFirebaseConfigured()
+        ? new FirestoreSyncClient(snapshot.col, snapshot.user.uid)
+        : new SyncClient(snapshot.col, httpTransport);
     this.onReplace?.(snapshot.col, this.syncClientInstance);
     this.emit();
   }
@@ -326,7 +335,7 @@ export class AccountSession {
 
 /** The app-wide session; UI code imports `col` and `syncClient` from here. */
 export let col: Collection;
-export let syncClient: SyncClient;
+export let syncClient: SyncClientLike;
 export const session = new AccountSession({
   onReplace: (nextCol, nextClient) => {
     col = nextCol;
