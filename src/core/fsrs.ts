@@ -1,5 +1,11 @@
-// FSRS-6 memory model, ported from ts-fsrs / fsrs-rs. Pure functions of the weight vector so the
-// optimizer can evaluate arbitrary parameters.
+/**
+ * FSRS-6 TypeScript port retained from the original MIT-licensed upstream.
+ * The model adapts FSRS implementation code from ts-fsrs v5.4.2 (MIT) and
+ * fsrs-rs v6.6.2 (BSD-3-Clause). memoryFromSm2 follows fsrs-rs v6.6.2's
+ * memory_state_from_sm2 implementation. See THIRD_PARTY_NOTICES.md.
+ *
+ * Pure functions of the weight vector allow the optimizer to evaluate arbitrary parameters.
+ */
 
 export const DEFAULT_W: readonly number[] = [
   0.212, 1.2931, 2.3065, 8.2956, 6.4133, 0.8334, 3.0194, 0.001, 1.8722, 0.1666, 0.796, 1.4835,

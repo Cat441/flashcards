@@ -1,3 +1,8 @@
+/**
+ * Independent TypeScript scheduler implementation targeting Anki-compatible behavior.
+ * Anki source is used as a behavioral reference; this module does not import or vendor
+ * Anki source files. See THIRD_PARTY_NOTICES.md for the provenance note.
+ */
 import { type Card, CardState, type DeckConfig, type Rating, type Revlog, RevlogType, type SchedulerKind } from './types';
 import { dayOf, dayStart } from './time';
 import { orderByDeviceStream } from './event-order';
