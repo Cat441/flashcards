@@ -237,7 +237,7 @@ export interface Revlog {
 
 /** Immutable review intent plus its local result cache and delivery state. */
 export interface ReviewEvent {
-  v: 1;
+  v: 1 | 2;
   eventId: string;
   kind: 'review' | 'manual';
   cardUid: string;
@@ -257,15 +257,20 @@ export interface ReviewEvent {
     scheduler: SchedulerKind;
     fuzz: boolean;
     fuzzSeed: string;
-    /** Prior history is needed when the base card has no stored FSRS memory state. */
-    revlogs: Revlog[];
+    /** Memory reconstructed from prior history when the base card has no stored FSRS state. */
+    baseMemoryState?: { stability: number; difficulty: number } | null;
+    /** Version-1 compatibility; converted to baseMemoryState during collection load. */
+    revlogs?: Revlog[];
   } | null;
   manual?:
     | { action: 'forget'; resetCounts: boolean; newPosition: number }
-    | { action: 'setDueDate'; dueDay: number; interval: number; ease: number };
+    | { action: 'setDueDate'; dueDay: number; interval: number; ease: number }
+    | { action: 'patch'; patch: { [K in keyof Pick<Card, 'state' | 'due' | 'ivl' | 'ease' | 'reps' | 'lapses' | 'step' | 'stability' | 'difficulty' | 'lastReview' | 'suspended' | 'buried' | 'buriedDay' | 'flag'>]?: Pick<Card, K>[K] | null } };
   result: {
     card: Card;
-    revlog: Revlog;
+    revlog?: Revlog;
+    /** Whether this review crossed the configured leech threshold. */
+    leech?: boolean;
   };
   delivery: 'pending' | 'acked';
 }

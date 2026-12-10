@@ -1,5 +1,6 @@
 import { type Card, CardState, type DeckConfig, type Rating, type Revlog, RevlogType, type SchedulerKind } from './types';
 import { dayOf, dayStart } from './time';
+import { orderByDeviceStream } from './event-order';
 import { intervalFor, memoryFromSm2, type MemoryState, nextMemoryState, normalizeWeights } from './fsrs';
 
 export interface SchedContext {
@@ -127,11 +128,7 @@ export function memoryFromRevlog(
 ): MemoryState | null {
   if (!revlogs.length) return null;
   const timestamp = (entry: Revlog) => entry.occurredAt ?? entry.id;
-  const ordered = [...revlogs].sort((a, b) =>
-    timestamp(a) - timestamp(b) ||
-    (a.deviceId ?? '').localeCompare(b.deviceId ?? '') ||
-    a.eventId.localeCompare(b.eventId),
-  );
+  const ordered = orderByDeviceStream(revlogs);
   let firstLearning = -1;
   let firstInterday = -1;
 

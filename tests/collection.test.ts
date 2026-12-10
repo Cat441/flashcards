@@ -167,7 +167,7 @@ describe('siblings, undo, leeches, filtered decks', () => {
     expect(col.cards.get(c2.id)!.buried).toBe(0);
   });
 
-  it('undo restores the card, revlog and daily counters', async () => {
+  it('undo appends compensation, preserves revlog and restores daily counters', async () => {
     const { col, deck } = await make(2);
     const s = col.startSession(deck.id);
     const n = col.nextCard(s);
@@ -177,8 +177,15 @@ describe('siblings, undo, leeches, filtered decks', () => {
     expect(col.revlog.size).toBe(1);
     const entry = col.undo();
     expect(entry?.cardId).toBe(n.card.id);
-    expect(col.cards.get(n.card.id)).toEqual(before);
-    expect(col.revlog.size).toBe(0);
+    expect(col.cards.get(n.card.id)).toMatchObject({
+      state: before?.state,
+      due: before?.due,
+      ivl: before?.ivl,
+      reps: before?.reps,
+      rev: (before?.rev ?? 0) + 2,
+    });
+    expect(col.revlog.size).toBe(1);
+    expect(col.events.size).toBe(2);
     expect(col.counts(deck.id).new).toBe(2);
   });
 
@@ -452,9 +459,9 @@ describe('durable review event log', () => {
     expect(event.sched!.now).toBe(T0);
     expect(event.sched!.conf).toEqual(col.configForCard(card));
     expect(event.sched!.fuzzSeed).toBe(card.uid);
-    expect(event.sched!.revlogs).toEqual([]);
+    expect(event.sched!.baseMemoryState).toBeNull();
     expect(event.result.card).toEqual(col.cards.get(card.id));
-    expect(event.result.revlog.eventId).toBe(event.eventId);
+    expect(event.result.revlog!.eventId).toBe(event.eventId);
     expect(event.deviceSequence).toBe(1);
     expect(event.delivery).toBe('pending');
 
@@ -486,6 +493,99 @@ describe('durable review event log', () => {
     expect(events[1].manual).toMatchObject({ action: 'setDueDate', dueDay: col.today + 5, interval: 5 });
     expect(events[1].result.card.state).toBe(CardState.Review);
     expect(events.map((event) => event.deckUid)).toEqual([deck.uid, deck.uid]);
+  });
+
+  it('migrates stored v1 review events to compact v2 memory snapshots', async () => {
+    const persistence = new MemoryPersistence();
+    const col = new Collection(persistence);
+    col.clock = () => T0;
+    await col.load();
+    const deck = col.getOrCreateDeck('Event migration');
+    const note = col.addNote(NT_BASIC, ['front', 'back'], [], deck.id);
+    const card = col.cardsOfNote(note.id)[0];
+    col.bulk('Prepare legacy review', (api) => api.putCard({
+      ...card,
+      state: CardState.Review,
+      due: col.today,
+      ivl: 10,
+      ease: 2.5,
+      reps: 5,
+      stability: 10,
+      difficulty: 5,
+      lastReview: T0 - 10 * 86_400_000,
+    }));
+    await col.flush();
+    const reviewCard = col.cards.get(card.id)!;
+    await col.answer(card.id, 3, 500);
+    const current = [...col.events.values()][0];
+    const legacy = {
+      ...current,
+      v: 1,
+      sched: {
+        ...current.sched!,
+        baseMemoryState: undefined,
+        revlogs: [],
+      },
+    };
+    persistence.data.get('events')!.set(current.eventId, legacy);
+
+    const reloaded = new Collection(persistence);
+    reloaded.clock = () => T0;
+    await reloaded.load();
+    const migrated = reloaded.events.get(current.eventId)!;
+    expect(migrated.v).toBe(2);
+    expect(migrated.sched?.baseMemoryState).toEqual({
+      stability: reviewCard.stability,
+      difficulty: reviewCard.difficulty,
+    });
+    expect(migrated.sched).not.toHaveProperty('revlogs');
+    await reloaded.flush();
+    expect((persistence.data.get('events')!.get(current.eventId) as { v: number }).v).toBe(2);
+  });
+
+  it('undoes a review with a compensating event and preserves its revlog', async () => {
+    const persistence = new MemoryPersistence();
+    const col = new Collection(persistence);
+    col.clock = () => T0;
+    await col.load();
+    const deck = col.getOrCreateDeck('Undo');
+    const note = col.addNote(NT_BASIC, ['front', 'back'], [], deck.id);
+    const card = col.cardsOfNote(note.id)[0];
+    await col.flush();
+    const base = { ...card };
+    await col.answer(card.id, 3, 650);
+    const review = [...col.events.values()][0];
+    expect(col.revlog.size).toBe(1);
+
+    col.undo();
+    expect(col.events.size).toBe(2);
+    expect(col.revlog.size).toBe(1);
+    const compensation = [...col.events.values()].find((event) => event.eventId !== review.eventId)!;
+    expect(compensation.kind).toBe('manual');
+    expect(compensation.manual?.action).toBe('patch');
+    expect(compensation.baseRev).toBe(review.result.card.rev);
+    expect(col.cards.get(card.id)).toMatchObject({
+      state: base.state,
+      due: base.due,
+      ivl: base.ivl,
+      reps: base.reps,
+      rev: base.rev + 2,
+    });
+
+    await col.flush();
+    const reloaded = new Collection(persistence);
+    reloaded.clock = () => T0;
+    await reloaded.load();
+    await reloaded.replayStoredEvents();
+    expect(reloaded.events.size).toBe(2);
+    expect(reloaded.revlog.size).toBe(1);
+    expect(reloaded.cards.get(card.id)).toMatchObject({
+      state: base.state,
+      due: base.due,
+      ivl: base.ivl,
+      reps: base.reps,
+      rev: base.rev + 2,
+    });
   });
 
   it('rotates legacy device sequence once so preview-only history does not create event gaps', async () => {
@@ -594,9 +694,11 @@ describe('UUID review/event identity', () => {
     col.answer(n.card.id, 3, 1000, s, 'tap-1');
     expect(col.revlog.size).toBe(1);
     col.undo();
-    expect(col.revlog.size).toBe(0);
-    col.answer(n.card.id, 3, 1000, s, 'tap-1');
     expect(col.revlog.size).toBe(1);
+    expect(col.events.size).toBe(2);
+    col.answer(n.card.id, 3, 1000, s, 'tap-1');
+    expect(col.revlog.size).toBe(2);
+    expect(col.events.size).toBe(3);
   });
 
   it('gives every new entity a uid and every new revlog row an eventId', async () => {
@@ -763,12 +865,14 @@ describe('flush on answer (durability)', () => {
     const entry = col.undo();
     expect(entry?.cardId).toBe(cardId);
     expect(col.cards.get(cardId)!.state).toBe(CardState.New);
-    expect(col.revlog.size).toBe(0);
+    expect(col.revlog.size).toBe(1);
+    expect(col.events.size).toBe(2);
     await col.flush();
     const col2 = new Collection(p);
     col2.clock = () => T0;
     await col2.load();
-    expect(col2.revlog.size).toBe(0);
+    expect(col2.revlog.size).toBe(1);
+    expect(col2.events.size).toBe(2);
     expect(col2.cards.get(cardId)!.state).toBe(CardState.New);
     expect(col2.counts(deck.id).new).toBe(1);
   });

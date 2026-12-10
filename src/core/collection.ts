@@ -21,9 +21,12 @@ import { builtinNotetypes } from './notetypes';
 import { cardOrdinals } from './template';
 import { compileSearch, type SearchEnv } from './search';
 import { difficultyShifted, normalizeWeights, retrievability } from './fsrs';
+import { replayReviewEvents } from './replay';
+import { orderByDeviceStream } from './event-order';
 
 export const DEFAULT_DECK_ID = 1;
 export const DEFAULT_CONFIG_ID = 1;
+
 
 export const DEFAULT_SETTINGS: Settings = {
   scheduler: 'fsrs',
@@ -156,7 +159,11 @@ export class Collection {
     for (const d of all.decks as Deck[]) this.decks.set(d.id, d);
     for (const c of all.configs as DeckConfig[]) this.configs.set(c.id, c);
     for (const r of all.revlog as Revlog[]) this.revlog.set(r.id, r);
-    for (const e of all.events as ReviewEvent[]) this.events.set(e.eventId, e);
+    for (const rawEvent of all.events as ReviewEvent[]) {
+      const event = this.migrateReviewEvent(rawEvent);
+      this.events.set(event.eventId, event);
+      if (event.v !== rawEvent.v) this.queuePut('events', event.eventId, event);
+    }
     this.reseedLastId();
     this.migrateIdentity();
     const meta = all.meta as { key: string; value: unknown }[];
@@ -216,7 +223,7 @@ export class Collection {
 
   private reindex() {
     this.revlogByCard.clear();
-    for (const r of [...this.revlog.values()].sort((a, b) => a.id - b.id)) {
+    for (const r of orderByDeviceStream([...this.revlog.values()])) {
       const list = this.revlogByCard.get(r.cardId);
       if (list) list.push(r);
       else this.revlogByCard.set(r.cardId, [r]);
@@ -359,7 +366,28 @@ export class Collection {
    * bumping it (a fresh local mutation); a caller restoring an older snapshot
    * (undo) or applying a remote record keeps the rev it carries.
    */
-  private putEvent(event: ReviewEvent) {
+  private migrateReviewEvent(event: ReviewEvent): ReviewEvent {
+    if (event.v === 2) return event;
+    if (event.v !== 1) throw new Error(`Unsupported review event schema version: ${event.v}`);
+    if (event.kind === 'review' && event.sched) {
+      const { revlogs = [], ...sched } = event.sched;
+      const baseMemoryState =
+        sched.scheduler === 'fsrs' && event.baseState.state !== CardState.New
+          ? currentMemory(
+              event.baseState,
+              normalizeWeights(sched.conf.fsrsParams),
+              sched.conf.historicalRetention ?? 0.9,
+              revlogs,
+              sched,
+            )
+          : null;
+      return { ...event, v: 2, sched: { ...sched, baseMemoryState } };
+    }
+    return { ...event, v: 2 };
+  }
+
+  private putEvent(rawEvent: ReviewEvent) {
+    const event = this.migrateReviewEvent(rawEvent);
     this.record('events', event.eventId);
     this.events.set(event.eventId, event);
     this.queuePut('events', event.eventId, event);
@@ -450,7 +478,7 @@ export class Collection {
       if (!list) this.revlogByCard.set(next.cardId, [next]);
       else {
         list.push(next);
-        list.sort((a, b) => a.id - b.id);
+        list.splice(0, list.length, ...orderByDeviceStream(list));
       }
     }
   }
@@ -600,13 +628,62 @@ export class Collection {
     const entry = this.undoStack.pop();
     if (!entry) return undefined;
     if (entry.intentKey) this.answeredIntents.delete(entry.intentKey);
-    for (const [store, m] of entry.before) {
-      for (const [id, prev] of m) {
-        if (prev === undefined) this.remove(store, id);
-        else if (store === 'events') this.putEvent(CLONE(prev) as ReviewEvent);
-        else this.put(store, CLONE(prev) as { id: number });
+
+    const createdEvents = [...(entry.before.get('events') ?? [])]
+      .filter(([, previous]) => previous === undefined)
+      .map(([id]) => this.events.get(String(id)))
+      .filter((event): event is ReviewEvent => !!event);
+    const createdEventIds = new Set(createdEvents.map((event) => event.eventId));
+
+    for (const [store, records] of entry.before) {
+      for (const [id, previous] of records) {
+        const currentRevlog = store === 'revlog' ? this.revlog.get(id as number) : undefined;
+        // Review history is append-only. Undo is represented by a compensating
+        // manual event; it never removes the original event or its revlog row.
+        if (store === 'events' && previous === undefined && createdEventIds.has(String(id))) continue;
+        if (
+          store === 'revlog' &&
+          previous === undefined &&
+          currentRevlog &&
+          createdEventIds.has(currentRevlog.eventId)
+        ) continue;
+        // Never roll back the per-device event sequence after an event has been
+        // written. The compensation receives the next sequence number.
+        if (store === 'meta' && id === 'deviceSequence' && createdEvents.length) continue;
+        if (previous === undefined) this.remove(store, id);
+        else if (store === 'events') this.putEvent(CLONE(previous) as ReviewEvent);
+        else this.put(store, CLONE(previous) as { id: number });
       }
     }
+
+    const patchFields = [
+      'state', 'due', 'ivl', 'ease', 'reps', 'lapses', 'step', 'stability',
+      'difficulty', 'lastReview', 'suspended', 'buried', 'buriedDay', 'flag',
+    ] as const;
+    const latestByCard = new Map<string, ReviewEvent>();
+    for (const event of createdEvents) {
+      const prior = latestByCard.get(event.cardUid);
+      if (!prior || event.deviceSequence > prior.deviceSequence) latestByCard.set(event.cardUid, event);
+    }
+    for (const event of latestByCard.values()) {
+      const restored = this.cards.get(event.baseState.id);
+      if (!restored) continue;
+      const now = this.clock();
+      const compensated: Card = {
+        ...restored,
+        rev: event.result.card.rev + 1,
+        mod: now,
+      };
+      this.put('cards', compensated);
+      const patch: Extract<NonNullable<ReviewEvent['manual']>, { action: 'patch' }>['patch'] = {};
+      for (const field of patchFields) {
+        if (event.result.card[field] !== compensated[field]) {
+          (patch as Record<string, unknown>)[field] = compensated[field] === undefined ? null : compensated[field];
+        }
+      }
+      this.recordManualEvent(event.result.card, this.cards.get(compensated.id)!, { action: 'patch', patch }, now);
+    }
+
     this.emit();
     return entry;
   }
@@ -682,6 +759,141 @@ export class Collection {
     return applied;
   }
 
+  /**
+   * Applies server-delivered review events idempotently, then rebuilds each
+   * affected card from its complete local event history. The event store is
+   * also the outbox; a pulled event is marked acknowledged in the same local
+   * transaction as its derived card and revlog rows.
+   */
+  async applyReviewEvents(remoteEvents: readonly ReviewEvent[]): Promise<number> {
+    const unique = new Map<string, ReviewEvent>();
+    const payload = (event: ReviewEvent) => {
+      const { delivery: _delivery, ...body } = event;
+      return JSON.stringify(body);
+    };
+    for (const rawEvent of remoteEvents) {
+      const event = this.migrateReviewEvent(rawEvent);
+      if (
+        event.v !== 2 ||
+        !event.eventId ||
+        (event.kind !== 'review' && event.kind !== 'manual') ||
+        !event.cardUid ||
+        event.baseState.uid !== event.cardUid ||
+        event.result.card.uid !== event.cardUid ||
+        !event.deckUid ||
+        !event.deviceId ||
+        !Number.isSafeInteger(event.deviceSequence) ||
+        event.deviceSequence < 1 ||
+        !Number.isFinite(event.occurredAt) ||
+        !Number.isSafeInteger(event.baseRev) ||
+        event.baseRev < 0
+      ) {
+        throw new Error('A pulled review event has an invalid identity, sequence, timestamp, or schema version.');
+      }
+      if (
+        (event.kind === 'review' &&
+          (!event.sched || !Object.prototype.hasOwnProperty.call(event.sched, 'baseMemoryState') || event.rating < 1 || event.rating > 4 || !event.result.revlog)) ||
+        (event.kind === 'manual' && (!event.manual || event.rating !== 0 || event.sched !== null)) ||
+        (event.kind === 'manual' && !['forget', 'setDueDate', 'patch'].includes(event.manual!.action)) ||
+        (event.kind === 'review' && !['fsrs', 'sm2'].includes(event.sched!.scheduler)) ||
+        (event.result.revlog && (event.result.revlog.eventId !== event.eventId || event.result.revlog.deviceId !== event.deviceId || event.result.revlog.deviceSequence !== event.deviceSequence))
+      ) {
+        throw new Error(`Review event ${event.eventId} has an invalid operation or result envelope.`);
+      }
+      const duplicate = unique.get(event.eventId);
+      if (duplicate && payload(duplicate) !== payload(event)) {
+        throw new Error(`Conflicting payloads share review event ID ${event.eventId}.`);
+      }
+      if (!duplicate) unique.set(event.eventId, event);
+    }
+    if (!unique.size) return 0;
+
+    let added = 0;
+    this.applyingRemote = true;
+    try {
+      this.transact(
+        'Apply review events',
+        () => {
+          for (const event of unique.values()) {
+            const existing = this.events.get(event.eventId);
+            if (existing && payload(existing) !== payload(event)) {
+              throw new Error(`Conflicting payloads share review event ID ${event.eventId}.`);
+            }
+            if (!existing) added++;
+            if (!existing || existing.delivery !== 'acked') {
+              this.putEvent({ ...(existing ?? event), delivery: 'acked' });
+            }
+          }
+          this.replayStoredEventsFor(new Set([...unique.values()].map((event) => event.cardUid)));
+        },
+        { undoable: false },
+      );
+    } finally {
+      this.applyingRemote = false;
+    }
+    await this.flush();
+    return added;
+  }
+
+  /** Replays already-stored events after cards or decks arrive in a later pull page. */
+  async replayStoredEvents(): Promise<number> {
+    let updated = 0;
+    this.applyingRemote = true;
+    try {
+      this.transact(
+        'Replay stored review events',
+        () => {
+          updated = this.replayStoredEventsFor(new Set([...this.events.values()].map((event) => event.cardUid)));
+        },
+        { undoable: false },
+      );
+    } finally {
+      this.applyingRemote = false;
+    }
+    await this.flush();
+    return updated;
+  }
+
+  private replayStoredEventsFor(cardUids: Set<string>): number {
+    let updated = 0;
+    const deckIdsByUid = new Map([...this.decks.values()].map((deck) => [deck.uid, deck.id]));
+    for (const uid of cardUids) {
+      const card = [...this.cards.values()].find((candidate) => candidate.uid === uid);
+      if (!card) continue;
+      const events = [...this.events.values()].filter((event) => event.cardUid === uid);
+      if (!events.length || events.some((event) => !deckIdsByUid.has(event.deckUid))) continue;
+      const replay = replayReviewEvents(card, events, (event) => deckIdsByUid.get(event.deckUid)!);
+      if (JSON.stringify(replay.card) !== JSON.stringify(card)) {
+        this.put('cards', replay.card);
+        updated++;
+      }
+      const existingByEventId = new Map([...this.revlog.values()].map((row) => [row.eventId, row]));
+      for (const replayed of replay.revlogs) {
+        const existing = existingByEventId.get(replayed.eventId);
+        const row: Revlog = {
+          ...replayed,
+          id: existing?.id ?? this.newId(),
+          cardId: card.id,
+        };
+        if (!existing || JSON.stringify(existing) !== JSON.stringify(row)) {
+          this.put('revlog', row);
+          existingByEventId.set(row.eventId, row);
+        }
+      }
+      if (replay.leechEventIds.length) {
+        const note = this.notes.get(card.noteId);
+        if (note && !note.tags.some((tag) => tag.toLowerCase() === 'leech')) {
+          const latestLeech = replay.leechEventIds
+            .map((eventId) => this.events.get(eventId))
+            .filter((event): event is ReviewEvent => !!event)
+            .reduce((latest, event) => Math.max(latest, event.occurredAt), 0);
+          this.put('notes', { ...note, tags: [...note.tags, 'leech'], mod: latestLeech || note.mod });
+        }
+      }
+    }
+    return updated;
+  }
+
   // ---------- time ----------
 
   get today(): number {
@@ -700,7 +912,17 @@ export class Collection {
     this.transact(
       'Unbury',
       () => {
-        for (const c of toUnbury) this.put('cards', { ...c, buried: 0, buriedDay: undefined });
+        for (const c of toUnbury) {
+          const baseState = CLONE(c);
+          const now = this.clock();
+          this.put('cards', { ...c, buried: 0, buriedDay: undefined, mod: now });
+          this.recordManualEvent(
+            baseState,
+            this.cards.get(c.id)!,
+            { action: 'patch', patch: { buried: 0, buriedDay: null } },
+            now,
+          );
+        }
       },
       { undoable: false },
     );
@@ -1111,6 +1333,16 @@ export class Collection {
         sched.today = today;
         const priorRevlogs = CLONE(this.revlogByCard.get(card.id) ?? []);
         const baseState = CLONE(card);
+        const baseMemoryState =
+          sched.scheduler === 'fsrs' && card.state !== CardState.New
+            ? currentMemory(
+                card,
+                normalizeWeights(sched.conf.fsrsParams),
+                sched.conf.historicalRetention ?? 0.9,
+                priorRevlogs,
+                sched,
+              )
+            : null;
         const outcome = nextStates(card, sched, priorRevlogs)[rating];
         let next = outcome.card;
         if (next.odid !== undefined) {
@@ -1161,7 +1393,7 @@ export class Collection {
           throw new Error('Review event is missing stable deck or device identity');
         }
         this.putEvent({
-          v: 1,
+          v: 2,
           eventId,
           kind: 'review',
           cardUid: card.uid,
@@ -1181,9 +1413,9 @@ export class Collection {
             scheduler: sched.scheduler,
             fuzz: sched.fuzz,
             fuzzSeed: sched.fuzzSeed ?? card.uid,
-            revlogs: sched.scheduler === 'fsrs' && card.state !== CardState.New && (!card.stability || !card.difficulty) ? priorRevlogs : [],
+            baseMemoryState: baseMemoryState ? CLONE(baseMemoryState) : null,
           },
-          result: { card: CLONE(finalCard), revlog: CLONE(revlog) },
+          result: { card: CLONE(finalCard), revlog: CLONE(revlog), leech: outcome.leech },
           delivery: 'pending',
         });
       },
@@ -1210,7 +1442,12 @@ export class Collection {
           s.due < dayEnd &&
           s.due === this.dayStart(dayOf(s.due, this.settings.rolloverHour)) &&
           conf.buryInterday);
-      if (bury) this.put('cards', { ...s, buried: 1, buriedDay: today });
+      if (bury) {
+        const baseState = CLONE(s);
+        const next = { ...s, buried: 1 as const, buriedDay: today, mod: this.clock() };
+        this.put('cards', next);
+        this.recordManualEvent(baseState, this.cards.get(s.id)!, { action: 'patch', patch: { buried: 1, buriedDay: today } }, next.mod);
+      }
     }
   }
 
@@ -1271,24 +1508,28 @@ export class Collection {
 
   private recordManualEvent(
     baseState: Card,
-    revlog: Revlog,
+    resultCard: Card,
     manual: NonNullable<ReviewEvent['manual']>,
     occurredAt: number,
+    revlog?: Revlog,
   ) {
-    const homeDeck = this.decks.get(baseState.odid ?? baseState.deckId);
-    if (!homeDeck?.uid || revlog.deviceSequence === undefined) {
-      throw new Error('Manual event is missing stable deck or device identity');
+    const homeDeck = this.decks.get(resultCard.odid ?? resultCard.deckId);
+    if (!homeDeck?.uid) throw new Error('Manual event is missing stable deck identity');
+    const eventId = revlog?.eventId ?? newUuid();
+    let deviceSequence = revlog?.deviceSequence;
+    if (deviceSequence === undefined) {
+      this.deviceSequence += 1;
+      deviceSequence = this.deviceSequence;
+      this.queuePut('meta', 'deviceSequence', { key: 'deviceSequence', value: this.deviceSequence });
     }
-    const resultCard = this.cards.get(baseState.id);
-    if (!resultCard) throw new Error('Manual event card disappeared during its transaction');
     this.putEvent({
-      v: 1,
-      eventId: revlog.eventId,
+      v: 2,
+      eventId,
       kind: 'manual',
       cardUid: baseState.uid,
       deckUid: homeDeck.uid,
       deviceId: this.deviceId,
-      deviceSequence: revlog.deviceSequence,
+      deviceSequence,
       occurredAt,
       baseRev: baseState.rev,
       baseState: CLONE(baseState),
@@ -1296,7 +1537,7 @@ export class Collection {
       timeMs: 0,
       sched: null,
       manual,
-      result: { card: CLONE(resultCard), revlog: CLONE(revlog) },
+      result: { card: CLONE(resultCard), ...(revlog ? { revlog: CLONE(revlog) } : {}) },
       delivery: 'pending',
     });
   }
@@ -1308,8 +1549,26 @@ export class Collection {
       for (const id of ids) {
         const c = this.cards.get(id);
         if (!c) continue;
+        const baseState = CLONE(c);
         const next = fn({ ...c });
-        if (next) this.put('cards', { ...next, mod: this.clock() });
+        if (!next) continue;
+        const now = this.clock();
+        this.put('cards', { ...next, mod: now });
+        const resultCard = this.cards.get(id)!;
+        const patch: Extract<NonNullable<ReviewEvent['manual']>, { action: 'patch' }>['patch'] = {};
+        for (const field of [
+          'state', 'due', 'ivl', 'ease', 'reps', 'lapses', 'step', 'stability',
+          'difficulty', 'lastReview', 'suspended', 'buried', 'buriedDay', 'flag',
+        ] as const) {
+          if (baseState[field] !== resultCard[field]) {
+            (patch as Record<string, unknown>)[field] = resultCard[field] === undefined ? null : resultCard[field];
+          }
+        }
+        const oldDeckUid = this.decks.get(baseState.odid ?? baseState.deckId)?.uid;
+        const newDeckUid = this.decks.get(resultCard.odid ?? resultCard.deckId)?.uid;
+        if (Object.keys(patch).length || oldDeckUid !== newDeckUid) {
+          this.recordManualEvent(baseState, resultCard, { action: 'patch', patch }, now);
+        }
       }
     });
   }
@@ -1384,7 +1643,7 @@ export class Collection {
           time: 0,
           type: RevlogType.Manual,
         });
-        this.recordManualEvent(baseState, revlog, { action: 'forget', resetCounts, newPosition }, now);
+        this.recordManualEvent(baseState, this.cards.get(id)!, { action: 'forget', resetCounts, newPosition }, now, revlog);
       }
     });
   }
@@ -1421,23 +1680,31 @@ export class Collection {
           time: 0,
           type: RevlogType.Manual,
         });
-        this.recordManualEvent(baseState, revlog, { action: 'setDueDate', dueDay, interval: ivl, ease }, now);
+        this.recordManualEvent(baseState, this.cards.get(id)!, { action: 'setDueDate', dueDay, interval: ivl, ease }, now, revlog);
       }
     });
   }
 
   repositionNew(ids: number[], start: number, step = 1, shift = false) {
     this.transact('Reposition', () => {
-      const cards = ids.map((id) => this.cards.get(id)!).filter((c) => c && c.state === CardState.New);
+      const uniqueIds = [...new Set(ids)];
+      const cards = uniqueIds.map((id) => this.cards.get(id)!).filter((c) => c && c.state === CardState.New);
+      const updateDue = (card: Card, due: number) => {
+        if (card.due === due) return;
+        const baseState = CLONE(card);
+        const now = this.clock();
+        this.put('cards', { ...card, due, mod: now });
+        this.recordManualEvent(baseState, this.cards.get(card.id)!, { action: 'patch', patch: { due } }, now);
+      };
       if (shift) {
         const span = cards.length * step;
         for (const c of this.cards.values()) {
-          if (c.state === CardState.New && c.due >= start && !ids.includes(c.id)) {
-            this.put('cards', { ...c, due: c.due + span });
+          if (c.state === CardState.New && c.due >= start && !uniqueIds.includes(c.id)) {
+            updateDue(c, c.due + span);
           }
         }
       }
-      cards.sort((a, b) => a.due - b.due).forEach((c, i) => this.put('cards', { ...c, due: start + i * step }));
+      cards.sort((a, b) => a.due - b.due).forEach((c, i) => updateDue(c, start + i * step));
     });
   }
 
