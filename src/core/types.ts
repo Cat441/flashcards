@@ -262,10 +262,11 @@ export interface ReviewEvent {
   } | null;
   manual?:
     | { action: 'forget'; resetCounts: boolean; newPosition: number }
-    | { action: 'setDueDate'; dueDay: number; interval: number; ease: number };
+    | { action: 'setDueDate'; dueDay: number; interval: number; ease: number }
+    | { action: 'patch'; patch: Partial<Pick<Card, 'state' | 'due' | 'ivl' | 'ease' | 'reps' | 'lapses' | 'step' | 'stability' | 'difficulty' | 'lastReview' | 'suspended' | 'buried' | 'buriedDay' | 'flag'>> };
   result: {
     card: Card;
-    revlog: Revlog;
+    revlog?: Revlog;
   };
   delivery: 'pending' | 'acked';
 }
