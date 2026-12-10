@@ -545,3 +545,65 @@ describe('delete events (SYNC_TEST_PLAN §6.6)', () => {
     expect(replayReviewEvents(base, [review], 20).deleted).toBe(false);
   });
 });
+
+describe('leech tag after undo (SYNC_TEST_PLAN §6)', () => {
+  function undoPatch(
+    reviewed: Card,
+    reverted: Card,
+    eventId: string,
+    lamport: number,
+    undoOfEventId?: string,
+  ): ReviewEvent {
+    return {
+      v: 3,
+      eventId,
+      kind: 'manual',
+      cardUid: reviewed.uid,
+      deckUid: 'home-deck-uid',
+      deviceId: 'device-a',
+      deviceSequence: 2,
+      lamport,
+      occurredAt: NOW + 2_000,
+      baseRev: reviewed.rev,
+      baseState: { ...reviewed },
+      rating: 0,
+      timeMs: 0,
+      sched: null,
+      manual: { action: 'patch', patch: { lapses: reverted.lapses, suspended: false }, undoOfEventId },
+      result: {
+        card: { ...reverted, rev: reviewed.rev + 1, mod: NOW + 2_000 },
+      },
+      delivery: 'pending',
+    };
+  }
+
+  it('a compensated leech review leaves leechEventIds and lands in compensatedLeechEventIds', () => {
+    const base = card();
+    const review = reviewEvent(base, 1, 'device-a', 1, NOW + 1_000, 'event-leech', 1);
+    const leechReview: ReviewEvent = { ...review, result: { ...review.result, leech: true } };
+    const patch = undoPatch(leechReview.result.card, base, 'event-undo', 2, 'event-leech');
+    const replay = replayReviewEvents(base, [leechReview, patch], 20);
+    expect(replay.leechEventIds).toEqual([]);
+    expect(replay.compensatedLeechEventIds).toEqual(['event-leech']);
+    expect(replay.revlogs).toHaveLength(1);
+  });
+
+  it('an uncompensated leech review still marks the note', () => {
+    const base = card();
+    const review = reviewEvent(base, 1, 'device-a', 1, NOW + 1_000, 'event-leech', 1);
+    const leechReview: ReviewEvent = { ...review, result: { ...review.result, leech: true } };
+    const replay = replayReviewEvents(base, [leechReview], 20);
+    expect(replay.leechEventIds).toEqual(['event-leech']);
+    expect(replay.compensatedLeechEventIds).toEqual([]);
+  });
+
+  it('a patch without undoOfEventId does not compensate the leech', () => {
+    const base = card();
+    const review = reviewEvent(base, 1, 'device-a', 1, NOW + 1_000, 'event-leech', 1);
+    const leechReview: ReviewEvent = { ...review, result: { ...review.result, leech: true } };
+    const patch = undoPatch(leechReview.result.card, base, 'event-patch', 2);
+    const replay = replayReviewEvents(base, [leechReview, patch], 20);
+    expect(replay.leechEventIds).toEqual(['event-leech']);
+    expect(replay.compensatedLeechEventIds).toEqual([]);
+  });
+});

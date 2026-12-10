@@ -286,7 +286,7 @@ export interface ReviewEvent {
     | { action: 'forget'; resetCounts: boolean; newPosition: number }
     | { action: 'setDueDate'; dueDay: number; interval: number; ease: number }
     | { action: 'delete' }
-    | { action: 'patch'; patch: { [K in keyof Pick<Card, 'state' | 'due' | 'ivl' | 'ease' | 'reps' | 'lapses' | 'step' | 'stability' | 'difficulty' | 'lastReview' | 'suspended' | 'buried' | 'buriedDay' | 'flag'>]?: Pick<Card, K>[K] | null } };
+    | { action: 'patch'; patch: { [K in keyof Pick<Card, 'state' | 'due' | 'ivl' | 'ease' | 'reps' | 'lapses' | 'step' | 'stability' | 'difficulty' | 'lastReview' | 'suspended' | 'buried' | 'buriedDay' | 'flag'>]?: Pick<Card, K>[K] | null }; undoOfEventId?: string };
   result: {
     card: Card;
     revlog?: Revlog;
