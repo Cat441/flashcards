@@ -568,6 +568,67 @@ describe('daily counter reconciliation (SYNC_TEST_PLAN §3.2/§3.3)', () => {
     expect(repaired.newExtra).toBe(2);
     expect(repaired.revExtra).toBe(3);
   });
+
+  it('an undone answer stays undone after replay', async () => {
+    const { col, deck } = await makeCollection();
+    const note = col.addNote(NT_BASIC, ['fresh', 'back'], [], deck.id);
+    const card = col.cardsOfNote(note.id)[0];
+    expect(card.state).toBe(CardState.New);
+
+    await col.answer(card.id, 3, 900);
+    expect(col.decks.get(deck.id)!.today?.newDone).toBe(1);
+
+    col.undo();
+    expect(col.decks.get(deck.id)!.today?.newDone).toBe(0);
+    expect(col.cards.get(card.id)!.state).toBe(CardState.New);
+    // The review event stays in the append-only log, compensated by the
+    // undo patch; it must not count again when the log is replayed.
+    const review = [...col.events.values()].find((e) => e.kind === 'review')!;
+    const patch = [...col.events.values()].find((e) => e.manual?.action === 'patch');
+    expect(patch?.manual?.undoOfEventId).toBe(review.eventId);
+
+    await col.replayStoredEvents();
+    expect(col.decks.get(deck.id)!.today?.newDone).toBe(0);
+    expect(col.decks.get(deck.id)!.today?.revDone).toBe(0);
+    expect(col.cards.get(card.id)!.state).toBe(CardState.New);
+  });
+
+  it('re-answering after undo counts only the new answer (undo is one-way)', async () => {
+    const { col, deck } = await makeCollection();
+    const note = col.addNote(NT_BASIC, ['fresh', 'back'], [], deck.id);
+    const card = col.cardsOfNote(note.id)[0];
+
+    await col.answer(card.id, 3, 900);
+    col.undo();
+    await col.answer(card.id, 3, 900);
+    expect(col.decks.get(deck.id)!.today?.newDone).toBe(1);
+    expect([...col.events.values()].filter((e) => e.kind === 'review')).toHaveLength(2);
+    const answeredState = col.cards.get(card.id)!.state;
+
+    await col.replayStoredEvents();
+    // Only the fresh answer counts; the compensated original stays excluded.
+    expect(col.decks.get(deck.id)!.today?.newDone).toBe(1);
+    expect(col.cards.get(card.id)!.state).toBe(answeredState);
+  });
+
+  it('a device applying an undone review gets a zero counter', async () => {
+    const { col: colA, deck, persistence: pA } = await makeCollection();
+    const note = colA.addNote(NT_BASIC, ['fresh', 'back'], [], deck.id);
+    const card = colA.cardsOfNote(note.id)[0];
+    await colA.flush();
+    const deviceB = await loadDevice(cloneBaseRows(pA));
+    const colB = deviceB.col;
+
+    await colA.answer(card.id, 3, 900);
+    colA.undo();
+    expect(colA.decks.get(deck.id)!.today?.newDone).toBe(0);
+
+    expect(await colB.applyReviewEvents([...colA.events.values()])).toBe(2);
+    const deckB = [...colB.decks.values()].find((d) => d.uid === deck.uid)!;
+    expect(deckB.today?.newDone).toBe(0);
+    expect(deckB.today?.revDone).toBe(0);
+    expect(colB.cards.get(card.id)!.state).toBe(CardState.New);
+  });
 });
 
 describe('leech tag after undo (SYNC_TEST_PLAN §6)', () => {

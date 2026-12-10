@@ -1056,14 +1056,30 @@ export class Collection {
    * neither, matching answer(). Custom-study extras are preserved, and a deck
    * with no counted events today is reset to zero, which also repairs a
    * corrupted counter (§3.3).
+   *
+   * A review undone by a patch compensation (undoOfEventId) is excluded:
+   * the review event stays in the append-only log, but the card is back in
+   * its pre-review state and the undo already restored the deck counter, so
+   * counting it again on replay would resurrect a count for an answer that
+   * no longer stands. The compensated set is computed once per call from the
+   * full log, reusing the same compensatedEventIds() replay.ts uses for
+   * compensated leech reviews.
+   *
+   * Undo is one-way: undo() runs outside transact and pushes nothing onto
+   * the undo stack, so there is no undo-of-undo operation and a compensated
+   * review never counts again. To "redo" an undone answer, answer the card
+   * again: that creates a fresh review event with a new eventId, which
+   * counts normally while the original stays excluded.
    */
   private reconcileTodayCounters() {
     const today = this.today;
     const rolloverHour = this.settings.rolloverHour;
     const deckIdsByUid = new Map([...this.decks.values()].map((deck) => [deck.uid, deck.id]));
+    const compensated = compensatedEventIds([...this.events.values()]);
     const counts = new Map<number, { newDone: number; revDone: number }>();
     for (const event of this.events.values()) {
       if (event.kind !== 'review') continue;
+      if (compensated.has(event.eventId)) continue;
       if (dayOf(event.occurredAt, rolloverHour) !== today) continue;
       if (event.baseState.state !== CardState.New && event.baseState.state !== CardState.Review) continue;
       const deck = deckIdsByUid.get(event.deckUid);
