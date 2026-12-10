@@ -493,3 +493,79 @@ describe('delete events (SYNC_TEST_PLAN §6.6)', () => {
     expect([...col.events.values()].every((e) => e.manual?.action === 'delete')).toBe(true);
   });
 });
+
+describe('daily counter reconciliation (SYNC_TEST_PLAN §3.2/§3.3)', () => {
+  it('a device applying remote reviews gets the same daily counters', async () => {
+    const { col: colA, persistence: pA } = await makeCollection();
+    const child = colA.getOrCreateDeck('Sync::Child');
+    const mkReviewCard = (front: string) => {
+      const note = colA.addNote(NT_BASIC, [front, 'back'], [], child.id);
+      const card = colA.cardsOfNote(note.id)[0];
+      colA.bulk('Prepare review card', (api) => {
+        api.putCard({
+          ...card,
+          state: CardState.Review,
+          due: colA.today,
+          ivl: 10,
+          ease: 2.5,
+          reps: 5,
+          stability: 10,
+          difficulty: 5,
+          lastReview: NOW - 10 * 86_400_000,
+        });
+      });
+      return colA.cards.get(card.id)!;
+    };
+    const rev1 = mkReviewCard('one');
+    const rev2 = mkReviewCard('two');
+    const newNote = colA.addNote(NT_BASIC, ['three', 'back'], [], child.id);
+    const newCard = colA.cardsOfNote(newNote.id)[0];
+    await colA.flush();
+    const deviceB = await loadDevice(cloneBaseRows(pA));
+    const colB = deviceB.col;
+
+    await colA.answer(rev1.id, 3, 900);
+    await colA.answer(rev2.id, 3, 900);
+    await colA.answer(newCard.id, 3, 900);
+    const events = [...colA.events.values()].filter((e) => e.kind === 'review');
+    expect(events).toHaveLength(3);
+
+    expect(await colB.applyReviewEvents(events)).toBe(3);
+    const childB = [...colB.decks.values()].find((d) => d.uid === child.uid)!;
+    const parentB = [...colB.decks.values()].find((d) => d.name === 'Sync')!;
+    const childA = colA.decks.get(child.id)!;
+    const parentA = [...colA.decks.values()].find((d) => d.name === 'Sync')!;
+    for (const [a, b] of [[childA, childB], [parentA, parentB]] as const) {
+      expect(b.today?.newDone).toBe(a.today?.newDone);
+      expect(b.today?.revDone).toBe(a.today?.revDone);
+    }
+    expect(childA.today?.newDone).toBe(1);
+    expect(childA.today?.revDone).toBe(2);
+    expect(childB.today?.newDone).toBe(1);
+    expect(childB.today?.revDone).toBe(2);
+    // Derived card state agrees too.
+    for (const uid of [rev1.uid, rev2.uid, newCard.uid]) {
+      const a = [...colA.cards.values()].find((c) => c.uid === uid)!;
+      const b = [...colB.cards.values()].find((c) => c.uid === uid)!;
+      expectSameDerivedState(a, b);
+    }
+  });
+
+  it('a corrupted daily counter is repaired from the event log, keeping custom-study extras', async () => {
+    const { col, deck, card: base } = await makeCollection();
+    await col.answer(base.id, 3, 900);
+    col.extendLimits(deck.id, 2, 3);
+    expect(col.decks.get(deck.id)!.today?.revDone).toBe(1);
+    expect(col.decks.get(deck.id)!.today?.newExtra).toBe(2);
+    expect(col.decks.get(deck.id)!.today?.revExtra).toBe(3);
+    const current = col.decks.get(deck.id)!;
+    col.saveDeck({ ...current, today: { ...current.today!, newDone: 999, revDone: 999 } });
+    expect(col.decks.get(deck.id)!.today?.newDone).toBe(999);
+    await col.replayStoredEvents();
+    const repaired = col.decks.get(deck.id)!.today!;
+    expect(repaired.newDone).toBe(0);
+    expect(repaired.revDone).toBe(1);
+    expect(repaired.newExtra).toBe(2);
+    expect(repaired.revExtra).toBe(3);
+  });
+});

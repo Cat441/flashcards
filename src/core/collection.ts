@@ -993,7 +993,47 @@ export class Collection {
         }
       }
     }
+    this.reconcileTodayCounters();
     return updated;
+  }
+
+  /**
+   * Reconciles today's deck counters from the review event log (SYNC_TEST_PLAN
+   * §3.2): a remote review increments the home deck's counters exactly as a
+   * local answer would, so two devices that applied the same events agree on
+   * today's counts. Derived only from today's review events (by occurredAt
+   * day); New counts as newDone, Review as revDone, Learning/Relearning as
+   * neither, matching answer(). Custom-study extras are preserved, and a deck
+   * with no counted events today is reset to zero, which also repairs a
+   * corrupted counter (§3.3).
+   */
+  private reconcileTodayCounters() {
+    const today = this.today;
+    const rolloverHour = this.settings.rolloverHour;
+    const deckIdsByUid = new Map([...this.decks.values()].map((deck) => [deck.uid, deck.id]));
+    const counts = new Map<number, { newDone: number; revDone: number }>();
+    for (const event of this.events.values()) {
+      if (event.kind !== 'review') continue;
+      if (dayOf(event.occurredAt, rolloverHour) !== today) continue;
+      if (event.baseState.state !== CardState.New && event.baseState.state !== CardState.Review) continue;
+      const deck = deckIdsByUid.get(event.deckUid);
+      if (deck === undefined) continue;
+      const counted = this.decks.get(deck);
+      if (!counted) continue;
+      for (const d of [counted, ...this.parentDecks(counted)]) {
+        const c = counts.get(d.id) ?? { newDone: 0, revDone: 0 };
+        if (event.baseState.state === CardState.New) c.newDone++;
+        else c.revDone++;
+        counts.set(d.id, c);
+      }
+    }
+    for (const deck of this.decks.values()) {
+      const t = this.deckToday(deck);
+      const c = counts.get(deck.id) ?? { newDone: 0, revDone: 0 };
+      if (t.newDone !== c.newDone || t.revDone !== c.revDone) {
+        this.put('decks', { ...deck, today: { ...t, newDone: c.newDone, revDone: c.revDone } });
+      }
+    }
   }
 
   /**
