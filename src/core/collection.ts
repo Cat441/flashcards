@@ -217,6 +217,24 @@ export class Collection {
     const meta = all.meta as { key: string; value: unknown }[];
     const s = meta.find((m) => m.key === 'settings');
     this.settings = { ...CLONE(DEFAULT_SETTINGS), ...((s?.value as Partial<Settings>) ?? {}) };
+    // One-time migration (#110 follow-up to redesign PR 4): Learn ahead's
+    // default changed from 20 to 0, but profiles that ever saved settings
+    // have the old default 20 baked into storage (saveSettings persists the
+    // full object), and the stored value overrides the new code default on
+    // load — so existing profiles still showed the switch ON. A stored
+    // exactly-20 is overwhelmingly the inherited old default, so reset it
+    // to 0 once, keyed by a flag so the migration runs once per profile.
+    // Any other stored value (e.g. 45) is a deliberate choice and survives
+    // untouched, and a 20 set deliberately after the migration also survives
+    // because the flag is already set. Re-enabling is one tap on the switch,
+    // which restores the last non-zero value (20).
+    if (!meta.find((m) => m.key === 'learnAheadDefaultMigrated')) {
+      if (this.settings.learnAheadMins === 20) {
+        this.settings = { ...this.settings, learnAheadMins: 0 };
+        this.queuePut('meta', 'settings', { key: 'settings', value: this.settings });
+      }
+      this.queuePut('meta', 'learnAheadDefaultMigrated', { key: 'learnAheadDefaultMigrated', value: 1 });
+    }
     const journal = meta.find((m) => m.key === 'syncJournal')?.value as [string, number][] | undefined;
     this.syncJournal = new Map(journal ?? []);
     const st = meta.find((m) => m.key === 'syncState')?.value as Collection['syncState'] | undefined;

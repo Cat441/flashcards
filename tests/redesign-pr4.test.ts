@@ -285,6 +285,45 @@ describe('Learn ahead default (#110)', () => {
     expect(reloaded.settings.learnAheadMins).toBe(45);
   });
 
+  it('migrates a stored old-default 20 to 0, once (#110 follow-up)', async () => {
+    // Seed the stored settings exactly as an old profile has them: the full
+    // object with the old default 20 baked in, and no migration flag.
+    const persistence = new MemoryPersistence();
+    await persistence.write(
+      new Map([['meta', new Map([['settings', { key: 'settings', value: { ...DEFAULT_SETTINGS, learnAheadMins: 20 } }]])]]),
+      new Map(),
+    );
+    const migrated = new Collection(persistence);
+    await migrated.load();
+    expect(migrated.settings.learnAheadMins).toBe(0);
+    await migrated.flush();
+    // The migration flag persisted, so a second load does not re-run it.
+    const reloaded = new Collection(persistence);
+    await reloaded.load();
+    expect(reloaded.settings.learnAheadMins).toBe(0);
+    // A 20 set deliberately after the migration survives: the flag is set.
+    reloaded.saveSettings({ learnAheadMins: 20 });
+    await reloaded.flush();
+    const again = new Collection(persistence);
+    await again.load();
+    expect(again.settings.learnAheadMins).toBe(20);
+  });
+
+  it('a stored non-default value survives the migration untouched', async () => {
+    const persistence = new MemoryPersistence();
+    await persistence.write(
+      new Map([['meta', new Map([['settings', { key: 'settings', value: { ...DEFAULT_SETTINGS, learnAheadMins: 45 } }]])]]),
+      new Map(),
+    );
+    const loaded = new Collection(persistence);
+    await loaded.load();
+    expect(loaded.settings.learnAheadMins).toBe(45);
+    await loaded.flush();
+    const reloaded = new Collection(persistence);
+    await reloaded.load();
+    expect(reloaded.settings.learnAheadMins).toBe(45);
+  });
+
   it('the Settings switch reflects the value and restores the last value when turned back on', async () => {
     render(h(SettingsScreen, { onShowTutorial: () => {} }), root);
     await tick();
