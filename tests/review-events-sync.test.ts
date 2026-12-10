@@ -56,7 +56,7 @@ function remoteReview(base: Card, deckUid: string, conf: DeckConfig): ReviewEven
     eventId,
     deviceId: 'remote-device',
     deviceSequence: 1,
-    v: 2,
+    v: 1,
     cardId: foreign.id,
     ease: 1,
     ivl: outcome.revlogIvl,
