@@ -1005,6 +1005,7 @@ export class Collection {
       conf: this.configForCard(card),
       scheduler: this.settings.scheduler,
       fuzz: this.settings.fuzz,
+      fuzzSeed: card.uid,
     };
   }
 
@@ -1055,6 +1056,7 @@ export class Collection {
           this.addRevlog(
             {
               cardId,
+              occurredAt: now,
               ease: rating,
               ivl: 0,
               lastIvl: card.ivl,
@@ -1083,6 +1085,7 @@ export class Collection {
         this.addRevlog(
           {
             cardId,
+            occurredAt: now,
             ease: rating,
             ivl: outcome.revlogIvl,
             lastIvl: outcome.lastIvl,
@@ -1183,6 +1186,7 @@ export class Collection {
     this.put('revlog', {
       ...r,
       id: this.newId(),
+      occurredAt: r.occurredAt ?? this.clock(),
       eventId,
       deviceId: this.deviceId,
       deviceSequence: this.deviceSequence,

@@ -204,8 +204,10 @@ export const enum RevlogType {
 }
 
 export interface Revlog {
-  /** Timestamp in ms; unique per device once lastId is reseeded on load. */
+  /** Timestamp-derived local IndexedDB key; not a cross-device ordering key. */
   id: number;
+  /** Original review wall-clock timestamp, preserved independently of the local key. */
+  occurredAt?: number;
   /**
    * Stable identity of the review event (UUIDv4, generated before the local
    * mutation is applied). Pre-event rows carry `legacy-<id>`. This — not the

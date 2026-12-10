@@ -10,6 +10,8 @@ export interface SchedContext {
   conf: DeckConfig;
   scheduler: SchedulerKind;
   fuzz: boolean;
+  /** Stable card identity used as the cross-device fuzz seed. */
+  fuzzSeed?: string;
 }
 
 export interface Outcome {
@@ -26,9 +28,17 @@ export interface Outcome {
 
 export const RATINGS: Rating[] = [1, 2, 3, 4];
 
-/** Mulberry32 seeded by card id and repetition count, so button previews equal actual results. */
-export function seededRandom(cardId: number, reps: number): number {
-  let t = (Math.imul(cardId % 2147483647 | 0, 2654435761) ^ Math.imul(reps + 1, 1597334677)) >>> 0;
+/** Mulberry32 seeded by stable card identity and repetition count. */
+export function seededRandom(cardId: number | string, reps: number): number {
+  let seed: number;
+  if (typeof cardId === 'number') seed = cardId;
+  else {
+    // FNV-1a gives the same seed for a stable UUID on every device, even when
+    // the local IndexedDB numeric card ids differ.
+    seed = 2166136261;
+    for (let i = 0; i < cardId.length; i++) seed = Math.imul(seed ^ cardId.charCodeAt(i), 16777619);
+  }
+  let t = (Math.imul(seed % 2147483647 | 0, 2654435761) ^ Math.imul(reps + 1, 1597334677)) >>> 0;
   t = (t + 0x6d2b79f5) | 0;
   t = Math.imul(t ^ (t >>> 15), t | 1);
   t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
@@ -116,7 +126,12 @@ export function memoryFromRevlog(
   rolloverHour: number,
 ): MemoryState | null {
   if (!revlogs.length) return null;
-  const ordered = [...revlogs].sort((a, b) => a.id - b.id);
+  const timestamp = (entry: Revlog) => entry.occurredAt ?? entry.id;
+  const ordered = [...revlogs].sort((a, b) =>
+    timestamp(a) - timestamp(b) ||
+    (a.deviceId ?? '').localeCompare(b.deviceId ?? '') ||
+    a.eventId.localeCompare(b.eventId),
+  );
   let firstLearning = -1;
   let firstInterday = -1;
 
@@ -167,7 +182,7 @@ export function memoryFromRevlog(
   let previousElapsed: number | undefined =
     firstLearning >= 0
       ? undefined
-      : Math.max(0, today - dayOf(ordered[firstInterday].id, rolloverHour));
+      : Math.max(0, today - dayOf(timestamp(ordered[firstInterday]), rolloverHour));
   for (const entry of ordered.slice(replayFrom)) {
     // Filtered, manual, and rescheduled rows do not participate in FSRS
     // memory replay. Only actual user ratings in normal queues are included.
@@ -180,7 +195,7 @@ export function memoryFromRevlog(
     ) {
       continue;
     }
-    const elapsed = Math.max(0, today - dayOf(entry.id, rolloverHour));
+    const elapsed = Math.max(0, today - dayOf(timestamp(entry), rolloverHour));
     const delta = previousElapsed === undefined ? 0 : Math.max(0, previousElapsed - elapsed);
     state = nextMemoryState(w, state, delta, entry.ease);
     previousElapsed = elapsed;
@@ -236,7 +251,7 @@ export function nextStates(card: Card, ctx: SchedContext, revlogs: readonly Revl
   const shortTermAllowed = fsrsAllowShortTerm(ctx.scheduler, conf.fsrsParams);
   const retention = conf.desiredRetention;
   const elapsed = elapsedDays(card, ctx);
-  const rand = seededRandom(card.id, card.reps);
+  const rand = seededRandom(ctx.fuzzSeed ?? card.uid ?? card.id, card.reps);
   // The SM-2 fallback derives state with the config's historical retention, as Anki does
   // (`set_memory_state` passes `historical_retention`, default 0.9) — not desired
   // retention, which only drives the intervals below. Older stored configs lack the field.

@@ -11,6 +11,7 @@ import {
   nextStates,
   type SchedContext,
   stepOutcome,
+  seededRandom,
 } from '../src/core/scheduler';
 import { dayOf, dayStart } from '../src/core/time';
 
@@ -77,6 +78,25 @@ function reviewLog(id: number, patch: Partial<Revlog> = {}): Revlog {
     ...patch,
   };
 }
+
+describe('cross-device deterministic inputs', () => {
+  it('produces identical fuzz for the same stable card UID despite different local numeric IDs', () => {
+    const uid = 'b7a0a2d4-3c89-4f56-9b2d-3f8b4a6d7e10';
+    const a = reviewCard(30, 2.5, 30, { id: 100, uid, reps: 12 });
+    const b = reviewCard(30, 2.5, 30, { id: 9_999_999, uid, reps: 12 });
+    const context = ctx({ scheduler: 'fsrs', fuzz: true, fuzzSeed: uid });
+    expect(nextStates(a, context)[3].card.due).toBe(nextStates(b, context)[3].card.due);
+    expect(seededRandom(uid, 12)).toBe(seededRandom(uid, 12));
+  });
+
+  it('orders same-time revlog rows by device and event identity, not local numeric IDs', () => {
+    const first = reviewLog(900, { occurredAt: NOW, deviceId: 'device-a', eventId: 'event-a' });
+    const second = reviewLog(2, { occurredAt: NOW, deviceId: 'device-b', eventId: 'event-b' });
+    const a = memoryFromRevlog([first, second], DEFAULT_W, 0.9, TODAY, ROLL);
+    const b = memoryFromRevlog([second, first], DEFAULT_W, 0.9, TODAY, ROLL);
+    expect(a).toEqual(b);
+  });
+});
 
 describe('day numbers', () => {
   it('respects the rollover hour', () => {
