@@ -56,7 +56,7 @@ function remoteReview(base: Card, deckUid: string, conf: DeckConfig): ReviewEven
     eventId,
     deviceId: 'remote-device',
     deviceSequence: 1,
-    v: 1,
+    v: 2,
     cardId: foreign.id,
     ease: 1,
     ivl: outcome.revlogIvl,
@@ -68,7 +68,7 @@ function remoteReview(base: Card, deckUid: string, conf: DeckConfig): ReviewEven
     difficulty: next.difficulty,
   };
   return {
-    v: 1,
+    v: 2,
     eventId,
     kind: 'review',
     cardUid: base.uid,
