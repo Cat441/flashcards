@@ -130,6 +130,7 @@ export function memoryFromRevlog(
   const ordered = [...revlogs].sort((a, b) =>
     timestamp(a) - timestamp(b) ||
     (a.deviceId ?? '').localeCompare(b.deviceId ?? '') ||
+    (a.deviceSequence ?? 0) - (b.deviceSequence ?? 0) ||
     a.eventId.localeCompare(b.eventId),
   );
   let firstLearning = -1;
