@@ -1,16 +1,38 @@
 import { useEffect, useState, useReducer } from 'preact/hooks';
-import { Collection } from '../core/collection';
-import { IdbPersistence } from '../core/db';
+import type { Collection } from '../core/collection';
 import { checkStorageStatus, type StorageStatus } from '../core/storage';
+import { col, session, type SessionSnapshot } from './session';
 
-export const persistence = new IdbPersistence();
-export const col = new Collection(persistence);
+/**
+ * The current account's collection. This is a live binding owned by the
+ * account session (src/ui/session.ts): sign-in/out reassigns it, and every
+ * importer here sees the new collection. Never cache it in module state.
+ */
+export { col };
 
-/** Re-renders the component whenever the collection changes. */
+/** Re-renders the component whenever the collection changes or is replaced by a sign-in/out. */
 export function useCol(): Collection {
   const [, force] = useReducer((x: number, _: void) => x + 1, 0);
-  useEffect(() => col.subscribe(() => force()), []);
+  useEffect(() => {
+    let offCol = col.subscribe(() => force());
+    const offSession = session.onChange(() => {
+      offCol();
+      offCol = col.subscribe(() => force());
+      force();
+    });
+    return () => {
+      offCol();
+      offSession();
+    };
+  }, []);
   return col;
+}
+
+/** Re-renders when the account session changes (sign-in, sign-out, local mode). */
+export function useSession(): SessionSnapshot {
+  const [snap, setSnap] = useState(session.snapshot);
+  useEffect(() => session.onChange(() => setSnap(session.snapshot)), []);
+  return snap;
 }
 
 // ---------- routing (hash based) ----------

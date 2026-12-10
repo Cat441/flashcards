@@ -49,6 +49,7 @@ The following packages are direct runtime dependencies or contribute code to the
 | [Preact](https://github.com/preactjs/preact) | 11.1.0 | MIT | Copyright (c) 2015-present Jason Miller |
 | [sql.js](https://github.com/sql-js/sql.js) | 1.15.2 | MIT | Copyright (c) 2017 sql.js authors; see upstream AUTHORS |
 | [Workbox](https://github.com/GoogleChrome/workbox) | 7.4.1 | MIT | Copyright 2018 Google LLC |
+| [Firebase JS SDK](https://github.com/firebase/firebase-js-sdk) (`firebase/app`, `firebase/auth`) | 13.5.0 | Apache-2.0 | Copyright 2026 Google LLC |
 
 The `sql.js` package embeds SQLite. SQLite is in the public domain; see [sqlite.org/copyright](https://www.sqlite.org/copyright.html).
 
@@ -64,7 +65,7 @@ DOMPurify is dual-licensed under MPL-2.0 or Apache-2.0. This project relies on t
 
 ## Development and build dependencies
 
-The complete version and license metadata for the locked dependency graph is recorded in `package-lock.json`. At the time of this audit, all 555 package entries had license metadata. The seven non-development entries are MIT, ISC, or the DOMPurify dual license listed above.
+The complete version and license metadata for the locked dependency graph is recorded in `package-lock.json`. At the time of this audit, all 706 package entries had license metadata. The non-development entries are MIT, ISC, BSD-3-Clause, 0BSD, or Apache-2.0 (including the DOMPurify dual license and Firebase, listed above).
 
 Development-only tooling includes additional license families that are not included in the production application bundle:
 

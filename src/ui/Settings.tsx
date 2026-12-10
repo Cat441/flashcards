@@ -1,10 +1,78 @@
-import { useEffect } from 'preact/hooks';
-import { col, navigate, refreshStorageStatus, toast, useCol, useStorageStatus, applyTheme } from './state';
+import { useEffect, useState } from 'preact/hooks';
+import { col, navigate, refreshStorageStatus, toast, useCol, useSession, useStorageStatus, applyTheme } from './state';
+import { session } from './session';
+import { friendlyAuthError } from '../core/auth';
 import { NavBar, NumberRow, Row, SelectRow, SwitchRow, confirm } from './components';
 import type { GestureAction, Settings as S } from '../core/types';
 import { DEFAULT_CONFIG_ID } from '../core/collection';
 import { formatBytes } from '../core/storage';
 import { reloadServerContent, syncClient, useSyncStatus } from './sync';
+
+function AccountGroup() {
+  const snap = useSession();
+  const [busy, setBusy] = useState(false);
+  if (snap.status === 'loading' || snap.status === 'signed-out') return null;
+  if (snap.status === 'signed-in') {
+    return (
+      <>
+        <div class="group-title">Account</div>
+        <div class="group">
+          <Row sub="Your decks on this device belong to this account. Another account on the same device keeps a separate collection.">
+            Signed in as {snap.user?.email ?? 'your account'}
+          </Row>
+          <Row
+            onClick={async () => {
+              if (busy) return;
+              setBusy(true);
+              try {
+                await session.signOut();
+              } catch (e) {
+                toast(friendlyAuthError(e));
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            <span style="color:var(--danger)">{busy ? 'Signing out…' : 'Sign out'}</span>
+          </Row>
+        </div>
+      </>
+    );
+  }
+  return (
+    <>
+      <div class="group-title">Account</div>
+      <div class="group">
+        {session.authConfigured ? (
+          <>
+            <Row sub="Sign in to keep a separate collection for your account on this device.">
+              Not signed in
+            </Row>
+            <Row
+              onClick={async () => {
+                if (busy) return;
+                setBusy(true);
+                try {
+                  await session.showAuthScreen();
+                } catch (e) {
+                  toast(friendlyAuthError(e));
+                } finally {
+                  setBusy(false);
+                }
+              }}
+            >
+              <span style="color:var(--accent)">Sign in</span>
+            </Row>
+          </>
+        ) : (
+          <Row sub="Your decks stay only in this browser. Sign-in is not set up for this install yet.">
+            Not signed in
+          </Row>
+        )}
+      </div>
+    </>
+  );
+}
 
 function StorageGroup() {
   const { status } = useStorageStatus();
@@ -140,6 +208,7 @@ export function SettingsScreen(props: { onShowTutorial: () => void }) {
         )}
 
         <SyncGroup />
+        <AccountGroup />
         <StorageGroup />
 
         {s.simpleMode && defConf && (
