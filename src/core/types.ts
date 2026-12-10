@@ -257,8 +257,8 @@ export interface ReviewEvent {
     scheduler: SchedulerKind;
     fuzz: boolean;
     fuzzSeed: string;
-    /** Prior history is needed when the base card has no stored FSRS memory state. */
-    revlogs: Revlog[];
+    /** Memory reconstructed from prior history when the base card has no stored FSRS state. */
+    baseMemoryState: { stability: number; difficulty: number } | null;
   } | null;
   manual?:
     | { action: 'forget'; resetCounts: boolean; newPosition: number }
