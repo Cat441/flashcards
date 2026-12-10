@@ -494,6 +494,54 @@ describe('durable review event log', () => {
     expect(events.map((event) => event.deckUid)).toEqual([deck.uid, deck.uid]);
   });
 
+  it('migrates stored v1 review events to compact v2 memory snapshots', async () => {
+    const persistence = new MemoryPersistence();
+    const col = new Collection(persistence);
+    col.clock = () => T0;
+    await col.load();
+    const deck = col.getOrCreateDeck('Event migration');
+    const note = col.addNote(NT_BASIC, ['front', 'back'], [], deck.id);
+    const card = col.cardsOfNote(note.id)[0];
+    col.bulk('Prepare legacy review', (api) => api.putCard({
+      ...card,
+      state: CardState.Review,
+      due: col.today,
+      ivl: 10,
+      ease: 2.5,
+      reps: 5,
+      stability: 10,
+      difficulty: 5,
+      lastReview: T0 - 10 * 86_400_000,
+    }));
+    await col.flush();
+    const reviewCard = col.cards.get(card.id)!;
+    await col.answer(card.id, 3, 500);
+    const current = [...col.events.values()][0];
+    const legacy = {
+      ...current,
+      v: 1,
+      sched: {
+        ...current.sched!,
+        baseMemoryState: undefined,
+        revlogs: [],
+      },
+    };
+    persistence.data.get('events')!.set(current.eventId, legacy);
+
+    const reloaded = new Collection(persistence);
+    reloaded.clock = () => T0;
+    await reloaded.load();
+    const migrated = reloaded.events.get(current.eventId)!;
+    expect(migrated.v).toBe(2);
+    expect(migrated.sched?.baseMemoryState).toEqual({
+      stability: reviewCard.stability,
+      difficulty: reviewCard.difficulty,
+    });
+    expect(migrated.sched).not.toHaveProperty('revlogs');
+    await reloaded.flush();
+    expect((persistence.data.get('events')!.get(current.eventId) as { v: number }).v).toBe(2);
+  });
+
   it('undoes a review with a compensating event and preserves its revlog', async () => {
     const { col } = await make(1);
     const card = [...col.cards.values()][0];
