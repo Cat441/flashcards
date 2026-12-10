@@ -454,7 +454,7 @@ describe('durable review event log', () => {
     expect(event.sched!.fuzzSeed).toBe(card.uid);
     expect(event.sched!.revlogs).toEqual([]);
     expect(event.result.card).toEqual(col.cards.get(card.id));
-    expect(event.result.revlog.eventId).toBe(event.eventId);
+    expect(event.result.revlog!.eventId).toBe(event.eventId);
     expect(event.deviceSequence).toBe(1);
     expect(event.delivery).toBe('pending');
 
