@@ -4,6 +4,41 @@ import { MemoryPersistence } from '../src/core/db';
 import { NT_BASIC } from '../src/core/notetypes';
 import { makeBackup, restoreBackup } from '../src/importers/backup';
 
+describe('backup review-event preservation', () => {
+  it('exports and restores review events with the collection', async () => {
+    const source = new Collection(new MemoryPersistence());
+    source.clock = () => 1_700_000_000_000;
+    await source.load();
+    const note = source.addNote(NT_BASIC, ['front', 'back'], [], DEFAULT_DECK_ID);
+    const card = source.cardsOfNote(note.id)[0];
+    await source.answer(card.id, 3, 900);
+    const backup = await makeBackup(source);
+    expect(backup.events).toHaveLength(1);
+
+    const target = new Collection(new MemoryPersistence());
+    target.clock = () => 1_700_000_100_000;
+    await target.load();
+    await restoreBackup(target, backup, true);
+    expect(target.events.size).toBe(1);
+    expect([...target.events.values()][0]).toEqual(backup.events![0]);
+  });
+
+  it('accepts older version-1 backups without an events field', async () => {
+    const source = new Collection(new MemoryPersistence());
+    source.clock = () => 1_700_000_000_000;
+    await source.load();
+    source.addNote(NT_BASIC, ['front', 'back'], [], DEFAULT_DECK_ID);
+    const backup = await makeBackup(source);
+    delete backup.events;
+
+    const target = new Collection(new MemoryPersistence());
+    target.clock = () => 1_700_000_100_000;
+    await target.load();
+    await expect(restoreBackup(target, backup, true)).resolves.toBeDefined();
+    expect(target.events.size).toBe(0);
+  });
+});
+
 describe('atomic JSON backup replacement', () => {
   it('keeps the existing collection when backup media is corrupt', async () => {
     const persistence = new MemoryPersistence();

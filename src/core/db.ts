@@ -1,6 +1,6 @@
 import { openDB, type IDBPDatabase } from 'idb';
 
-export const STORES = ['cards', 'notes', 'notetypes', 'decks', 'configs', 'revlog', 'media', 'meta'] as const;
+export const STORES = ['cards', 'notes', 'notetypes', 'decks', 'configs', 'revlog', 'media', 'meta', 'events'] as const;
 export type StoreName = (typeof STORES)[number];
 
 export interface Persistence {
@@ -14,13 +14,17 @@ export interface Persistence {
 export class IdbPersistence implements Persistence {
   private db: Promise<IDBPDatabase>;
   constructor(name = 'anki-web') {
-    this.db = openDB(name, 1, {
-      upgrade(db) {
-        for (const s of STORES) {
-          if (s === 'media') db.createObjectStore(s, { keyPath: 'name' });
-          else if (s === 'meta') db.createObjectStore(s, { keyPath: 'key' });
-          else db.createObjectStore(s, { keyPath: 'id' });
+    this.db = openDB(name, 2, {
+      upgrade(db, oldVersion) {
+        if (oldVersion < 1) {
+          for (const s of STORES) {
+            if (s === 'events') continue;
+            if (s === 'media') db.createObjectStore(s, { keyPath: 'name' });
+            else if (s === 'meta') db.createObjectStore(s, { keyPath: 'key' });
+            else db.createObjectStore(s, { keyPath: 'id' });
+          }
         }
+        if (oldVersion < 2) db.createObjectStore('events', { keyPath: 'eventId' });
       },
     });
   }

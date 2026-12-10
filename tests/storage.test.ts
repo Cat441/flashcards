@@ -1,5 +1,37 @@
+import 'fake-indexeddb/auto';
+import { openDB } from 'idb';
 import { describe, expect, it } from 'vitest';
 import { checkStorageStatus, formatBytes, flushErrorMessage, isQuotaError } from '../src/core/storage';
+import { IdbPersistence, type StoreName } from '../src/core/db';
+
+describe('IndexedDB review-event store migration', () => {
+  it('adds the events store to an existing version-1 collection without clearing data', async () => {
+    const name = `flashcards-migration-${Date.now()}-${Math.random()}`;
+    const legacy = await openDB(name, 1, {
+      upgrade(db) {
+        for (const store of ['cards', 'notes', 'notetypes', 'decks', 'configs', 'revlog', 'media', 'meta']) {
+          db.createObjectStore(store, {
+            keyPath: store === 'media' ? 'name' : store === 'meta' ? 'key' : 'id',
+          });
+        }
+      },
+    });
+    await legacy.put('cards', { id: 123, uid: 'preserved-card' });
+    await legacy.put('meta', { key: 'settings', value: { theme: 'dark' } });
+    legacy.close();
+
+    const persistence = new IdbPersistence(name);
+    const migrated = await persistence.loadAll();
+    expect(migrated.cards).toEqual([{ id: 123, uid: 'preserved-card' }]);
+    expect(migrated.meta).toContainEqual({ key: 'settings', value: { theme: 'dark' } });
+    expect(migrated.events).toEqual([]);
+
+    const puts = new Map<StoreName, Map<IDBValidKey, unknown>>();
+    puts.set('events', new Map([['event-1', { eventId: 'event-1' }]]));
+    await persistence.write(puts, new Map());
+    expect((await persistence.loadAll()).events).toEqual([{ eventId: 'event-1' }]);
+  });
+});
 
 describe('isQuotaError', () => {
   it('recognises a QuotaExceededError by name', () => {

@@ -235,6 +235,41 @@ export interface Revlog {
   difficulty?: number;
 }
 
+/** Immutable review intent plus its local result cache and delivery state. */
+export interface ReviewEvent {
+  v: 1;
+  eventId: string;
+  kind: 'review' | 'manual';
+  cardUid: string;
+  deckUid: string;
+  deviceId: string;
+  deviceSequence: number;
+  occurredAt: number;
+  baseRev: number;
+  baseState: Card;
+  rating: 0 | Rating;
+  timeMs: number;
+  sched: {
+    now: number;
+    today: number;
+    rolloverHour: number;
+    conf: DeckConfig;
+    scheduler: SchedulerKind;
+    fuzz: boolean;
+    fuzzSeed: string;
+    /** Prior history is needed when the base card has no stored FSRS memory state. */
+    revlogs: Revlog[];
+  } | null;
+  manual?:
+    | { action: 'forget'; resetCounts: boolean; newPosition: number }
+    | { action: 'setDueDate'; dueDay: number; interval: number; ease: number };
+  result: {
+    card: Card;
+    revlog: Revlog;
+  };
+  delivery: 'pending' | 'acked';
+}
+
 export type SchedulerKind = 'fsrs' | 'sm2';
 export type Theme = 'system' | 'light' | 'dark';
 export type GestureAction =

@@ -420,6 +420,109 @@ describe('revlog factor records shifted FSRS difficulty', () => {
   });
 });
 
+describe('durable review event log', () => {
+  it('stores the complete review intent with card and revlog in one persistence transaction', async () => {
+    class RecordingPersistence extends MemoryPersistence {
+      batches: string[][] = [];
+      async write(puts: Map<StoreName, Map<IDBValidKey, unknown>>, dels: Map<StoreName, Set<IDBValidKey>>) {
+        this.batches.push([...puts.keys()]);
+        return super.write(puts, dels);
+      }
+    }
+    const persistence = new RecordingPersistence();
+    const col = new Collection(persistence);
+    col.clock = () => T0;
+    await col.load();
+    const deck = col.getOrCreateDeck('Events');
+    const note = col.addNote(NT_BASIC, ['question', 'answer'], [], deck.id);
+    const card = col.cardsOfNote(note.id)[0];
+    await col.flush();
+    persistence.batches = [];
+
+    await col.answer(card.id, 3, 1250);
+    expect(col.events.size).toBe(1);
+    const event = [...col.events.values()][0];
+    expect(event.kind).toBe('review');
+    expect(event.cardUid).toBe(card.uid);
+    expect(event.deckUid).toBe(deck.uid);
+    expect(event.baseRev).toBe(card.rev);
+    expect(event.baseState).toEqual(card);
+    expect(event.rating).toBe(3);
+    expect(event.timeMs).toBe(1250);
+    expect(event.sched!.now).toBe(T0);
+    expect(event.sched!.conf).toEqual(col.configForCard(card));
+    expect(event.sched!.fuzzSeed).toBe(card.uid);
+    expect(event.sched!.revlogs).toEqual([]);
+    expect(event.result.card).toEqual(col.cards.get(card.id));
+    expect(event.result.revlog.eventId).toBe(event.eventId);
+    expect(event.deviceSequence).toBe(1);
+    expect(event.delivery).toBe('pending');
+
+    const answerBatch = persistence.batches.find((batch) => batch.includes('events'));
+    expect(answerBatch).toEqual(expect.arrayContaining(['events', 'cards', 'revlog', 'meta']));
+
+    const reloaded = new Collection(persistence);
+    reloaded.clock = () => T0;
+    await reloaded.load();
+    expect(reloaded.events.get(event.eventId)).toEqual(event);
+  });
+
+  it('records forget and set-due operations as replayable manual intent envelopes', async () => {
+    const { col, deck } = await make(1);
+    const card = [...col.cards.values()][0];
+    col.forget([card.id], false);
+    col.setDueDate([card.id], 5, true);
+    await col.flush();
+
+    const events = [...col.events.values()].sort((a, b) => a.deviceSequence - b.deviceSequence);
+    expect(events).toHaveLength(2);
+    expect(events[0].kind).toBe('manual');
+    expect(events[0].rating).toBe(0);
+    expect(events[0].sched).toBeNull();
+    expect(events[0].manual).toMatchObject({ action: 'forget', resetCounts: false });
+    expect(events[0].result.card.state).toBe(CardState.New);
+    expect(events[1].kind).toBe('manual');
+    expect(events[1].sched).toBeNull();
+    expect(events[1].manual).toMatchObject({ action: 'setDueDate', dueDay: col.today + 5, interval: 5 });
+    expect(events[1].result.card.state).toBe(CardState.Review);
+    expect(events.map((event) => event.deckUid)).toEqual([deck.uid, deck.uid]);
+  });
+
+  it('rotates legacy device sequence once so preview-only history does not create event gaps', async () => {
+    const persistence = new MemoryPersistence();
+    persistence.data.set('meta', new Map<IDBValidKey, unknown>([
+      ['device', { key: 'device', value: { deviceId: 'legacy-device' } }],
+      ['deviceSequence', { key: 'deviceSequence', value: 27 }],
+    ]));
+    const col = new Collection(persistence);
+    col.clock = () => T0;
+    await col.load();
+    expect(col.deviceId).not.toBe('legacy-device');
+    expect(col.deviceSequence).toBe(0);
+    const migratedId = col.deviceId;
+    await col.flush();
+
+    const reloaded = new Collection(persistence);
+    reloaded.clock = () => T0;
+    await reloaded.load();
+    expect(reloaded.deviceId).toBe(migratedId);
+    expect(reloaded.deviceSequence).toBe(0);
+  });
+
+  it('keeps preview-only filtered reviews out of the sync event log and sequence', async () => {
+    const { col, deck } = await make(1);
+    const filtered = col.createFiltered('Preview', { search: 'q0', limit: 10, order: 'added', reschedule: false });
+    const session = col.startSession(filtered.id);
+    const next = col.nextCard(session);
+    if (next.kind !== 'card') throw new Error('expected preview card');
+    await col.answer(next.card.id, 3, 500, session);
+    expect(col.events.size).toBe(0);
+    expect(col.deviceSequence).toBe(0);
+    expect(col.revlog.size).toBe(1);
+    expect(deck.uid).toBeTruthy();
+  });
+});
+
 describe('UUID review/event identity', () => {
   const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
