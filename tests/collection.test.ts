@@ -45,6 +45,54 @@ describe('deck deletion', () => {
   });
 });
 
+describe('bulk transaction rollback', () => {
+  it('restores maps, indexes, and the pre-existing pending write set after a failed import batch', async () => {
+    const persistence = new MemoryPersistence();
+    const col = new Collection(persistence);
+    col.clock = () => T0;
+    await col.load();
+    await col.flush();
+
+    // This note is queued before the failing batch and must survive rollback.
+    const kept = col.addNote(NT_BASIC, ['keep', 'this'], [], DEFAULT_DECK_ID);
+    let failedNoteId = 0;
+    let existingTypeRevision = 0;
+
+    expect(() =>
+      col.bulk('Import', (api) => {
+        failedNoteId = api.newId();
+        const existingType = col.notetypes.get(NT_BASIC)!;
+        existingTypeRevision = existingType.rev;
+        api.putNotetype(existingType);
+        api.putNote({
+          ...kept,
+          id: failedNoteId,
+          uid: 'failed-import-uid',
+          guid: 'failed-import-guid',
+          fields: ['partial', 'record'],
+        });
+        api.putCard(col.newCard(failedNoteId, DEFAULT_DECK_ID, 0, 1));
+        throw new Error('simulated failure during bulk import');
+      }),
+    ).toThrow('simulated failure during bulk import');
+
+    expect(col.notetypes.get(NT_BASIC)?.rev).toBe(existingTypeRevision);
+    expect(col.notes.has(failedNoteId)).toBe(false);
+    expect(col.cardsOfNote(failedNoteId)).toEqual([]);
+    expect(col.cardsOfNote(kept.id)).toHaveLength(1);
+    expect([...col.syncJournal.keys()].some((key) => key.endsWith(`:${failedNoteId}`))).toBe(false);
+
+    await col.flush();
+    const reloaded = new Collection(persistence);
+    reloaded.clock = () => T0;
+    await reloaded.load();
+    expect(reloaded.notes.has(kept.id)).toBe(true);
+    expect(reloaded.cardsOfNote(kept.id)).toHaveLength(1);
+    expect(reloaded.notes.has(failedNoteId)).toBe(false);
+    expect(reloaded.cardsOfNote(failedNoteId)).toEqual([]);
+  });
+});
+
 describe('queues and daily limits', () => {
   it('caps new cards by the preset limit and counts answers against parents', async () => {
     const { col, deck, parent } = await make();

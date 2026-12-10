@@ -319,8 +319,9 @@ export class Collection {
   }
 
   private put<T extends { id: number }>(store: StoreName, value: T) {
-    this.stampIdentity(store, value);
+    // Record the prior row before stampIdentity can mutate a passed-in object.
     this.record(store, value.id);
+    this.stampIdentity(store, value);
     const map = this.mapFor(store) as Map<number, T>;
     const prev = map.get(value.id);
     map.set(value.id, value);
@@ -515,14 +516,46 @@ export class Collection {
   ): T {
     const outer = this.op;
     if (outer) return fn();
-    this.op = { label, before: new Map(), cardId: opts.cardId, intentKey: opts.intentKey };
+    const op: UndoEntry = { label, before: new Map(), cardId: opts.cardId, intentKey: opts.intentKey };
+    // A transaction may touch many records before an unexpected exception.
+    // Preserve the pending write set too, so rollback neither drops older
+    // unsaved work nor leaves failed transaction writes queued for persistence.
+    const putsBefore = new Map<StoreName, Map<IDBValidKey, unknown>>();
+    for (const [store, values] of this.puts) {
+      putsBefore.set(store, new Map([...values].map(([key, value]) => [key, CLONE(value)])));
+    }
+    const delsBefore = new Map<StoreName, Set<IDBValidKey>>();
+    for (const [store, keys] of this.dels) delsBefore.set(store, new Set(keys));
+    const syncJournalBefore = new Map(this.syncJournal);
+    const answeredIntentsBefore = new Map(this.answeredIntents);
+    const journalDirtyBefore = this.journalDirty;
+    const lastIdBefore = this.lastId;
+    const deviceSequenceBefore = this.deviceSequence;
+    this.op = op;
     try {
       const result = fn();
-      if (opts.undoable !== false && this.op.before.size) {
-        this.undoStack.push(this.op);
+      if (opts.undoable !== false && op.before.size) {
+        this.undoStack.push(op);
         if (this.undoStack.length > 30) this.undoStack.shift();
       }
       return result;
+    } catch (error) {
+      for (const [store, records] of op.before) {
+        const map = this.mapFor(store);
+        for (const [id, previous] of records) {
+          if (previous === undefined) map.delete(id);
+          else map.set(id, previous);
+        }
+      }
+      this.puts = putsBefore;
+      this.dels = delsBefore;
+      this.syncJournal = syncJournalBefore;
+      this.answeredIntents = answeredIntentsBefore;
+      this.journalDirty = journalDirtyBefore;
+      this.lastId = lastIdBefore;
+      this.deviceSequence = deviceSequenceBefore;
+      this.reindex();
+      throw error;
     } finally {
       this.op = null;
       this.emit();
