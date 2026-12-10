@@ -1,5 +1,5 @@
 export interface DeviceOrderedItem {
-  id: number;
+  id?: number;
   eventId: string;
   occurredAt?: number;
   deviceId?: string;
@@ -7,7 +7,7 @@ export interface DeviceOrderedItem {
 }
 
 function timestamp(item: DeviceOrderedItem): number {
-  return item.occurredAt ?? item.id;
+  return item.occurredAt ?? item.id ?? 0;
 }
 
 /**
