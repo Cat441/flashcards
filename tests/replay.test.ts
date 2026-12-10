@@ -210,6 +210,34 @@ describe('deterministic review replay', () => {
     expect(replay.revlogs).toEqual([]);
   });
 
+  it('clears optional card fields when a manual patch carries null', () => {
+    const base = card({ buried: 2, buriedDay: 20 });
+    const review = reviewEvent(base, 3, 'device-a', 1, NOW + 1_000, 'review-before-unbury');
+    const unbury: ReviewEvent = {
+      v: 2,
+      eventId: 'manual-unbury',
+      kind: 'manual',
+      cardUid: base.uid,
+      deckUid: 'home-deck-uid',
+      deviceId: 'device-b',
+      deviceSequence: 1,
+      occurredAt: NOW + 2_000,
+      baseRev: base.rev,
+      baseState: { ...base },
+      rating: 0,
+      timeMs: 0,
+      sched: null,
+      manual: { action: 'patch', patch: { buried: 0, buriedDay: null } },
+      result: {
+        card: { ...base, buried: 0, buriedDay: undefined, rev: base.rev + 1, mod: NOW + 2_000 },
+      },
+      delivery: 'pending',
+    };
+    const replay = replayReviewEvents(base, [review, unbury], 20);
+    expect(replay.card.buried).toBe(0);
+    expect(replay.card.buriedDay).toBeUndefined();
+  });
+
   it('rejects inconsistent base snapshots at the same base revision', () => {
     const base = card();
     const a = reviewEvent(base, 3, 'device-a', 1, NOW + 1_000, 'event-a');
