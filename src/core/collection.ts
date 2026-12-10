@@ -880,6 +880,16 @@ export class Collection {
           existingByEventId.set(row.eventId, row);
         }
       }
+      if (replay.leechEventIds.length) {
+        const note = this.notes.get(card.noteId);
+        if (note && !note.tags.some((tag) => tag.toLowerCase() === 'leech')) {
+          const latestLeech = replay.leechEventIds
+            .map((eventId) => this.events.get(eventId))
+            .filter((event): event is ReviewEvent => !!event)
+            .reduce((latest, event) => Math.max(latest, event.occurredAt), 0);
+          this.put('notes', { ...note, tags: [...note.tags, 'leech'], mod: latestLeech || note.mod });
+        }
+      }
     }
     return updated;
   }
