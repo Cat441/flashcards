@@ -56,30 +56,6 @@ function compareEvents(a: ReviewEvent, b: ReviewEvent): number {
   );
 }
 
-function sameReplayHistory(a: readonly Revlog[], b: readonly Revlog[]): boolean {
-  const normalize = (rows: readonly Revlog[]) =>
-    [...rows]
-      .sort((x, y) => (x.occurredAt ?? x.id) - (y.occurredAt ?? y.id) ||
-        (x.deviceId ?? '').localeCompare(y.deviceId ?? '') ||
-        (x.deviceSequence ?? 0) - (y.deviceSequence ?? 0) ||
-        x.eventId.localeCompare(y.eventId))
-      .map((row) => ({
-        occurredAt: row.occurredAt ?? row.id,
-        eventId: row.eventId,
-        deviceId: row.deviceId,
-        deviceSequence: row.deviceSequence,
-        ease: row.ease,
-        ivl: row.ivl,
-        lastIvl: row.lastIvl,
-        factor: row.factor,
-        time: row.time,
-        type: row.type,
-        stability: row.stability,
-        difficulty: row.difficulty,
-      }));
-  return JSON.stringify(normalize(a)) === JSON.stringify(normalize(b));
-}
-
 function sameEventPayload(a: ReviewEvent, b: ReviewEvent): boolean {
   const stripDelivery = (event: ReviewEvent) => {
     const { delivery: _delivery, ...payload } = event;
@@ -132,8 +108,12 @@ function recomputeReview(card: Card, event: ReviewEvent): { card: Card; revlog: 
     throw new Error(`Review event ${event.eventId} has invalid scheduler inputs.`);
   }
   const rating = event.rating as Rating;
+  const schedulerCard =
+    sched.baseMemoryState && (!card.stability || !card.difficulty)
+      ? { ...card, stability: sched.baseMemoryState.stability, difficulty: sched.baseMemoryState.difficulty }
+      : card;
   const outcome = nextStates(
-    card,
+    schedulerCard,
     {
       now: sched.now,
       today: sched.today,
@@ -143,7 +123,7 @@ function recomputeReview(card: Card, event: ReviewEvent): { card: Card; revlog: 
       fuzz: sched.fuzz,
       fuzzSeed: sched.fuzzSeed,
     },
-    sched.revlogs,
+    [],
   )[rating];
   const next = { ...outcome.card };
   if (outcome.leech && sched.conf.leechAction === 'suspend') next.suspended = true;
@@ -206,17 +186,6 @@ export function replayReviewEvents(
   if (baseCandidates.some((event) => !sameSchedulingState(event.baseState, baseline))) {
     throw new ReplayBaseConflictError(localCard.uid, minBaseRev);
   }
-  if (baseline.state !== CardState.New && (!baseline.stability || !baseline.difficulty)) {
-    const fsrsBases = baseCandidates.filter(
-      (event) => event.sched?.scheduler === 'fsrs' && event.sched.revlogs.length >= 0,
-    );
-    if (fsrsBases.length > 1 && fsrsBases.some((event) =>
-      !sameReplayHistory(event.sched!.revlogs, fsrsBases[0].sched!.revlogs),
-    )) {
-      throw new ReplayBaseConflictError(localCard.uid, minBaseRev);
-    }
-  }
-
   let card = applySnapshot(localCard, baseline, deckIdFor(baseCandidates[0]));
   card.rev = minBaseRev;
   const revlogs: Revlog[] = [];
