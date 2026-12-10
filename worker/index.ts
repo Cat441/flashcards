@@ -1,5 +1,6 @@
 import { DurableObject } from 'cloudflare:workers';
 import { AccessError, parseEmailList, tokenFromRequest, verifyAccessJwt } from './access';
+import { injectWorkerSyncMarker } from '../src/sync/workerMarker';
 import { SyncStoreDb } from './syncStore';
 import type { SyncRequest, SyncResponse } from '../src/sync/protocol';
 
@@ -111,7 +112,13 @@ export default {
 
     const res = await env.ASSETS.fetch(req);
     // Authenticated pages must not be cached by shared caches.
-    const out = new Response(res.body, res);
+    // Worker-served HTML carries a marker meta tag so the client can tell
+    // it from static hosting without probing /api/me: a probe that 404s is
+    // logged by the browser even when the fetch is caught.
+    const out =
+      res.headers.get('content-type')?.includes('text/html') === true
+        ? new Response(injectWorkerSyncMarker(await res.text()), res)
+        : new Response(res.body, res);
     out.headers.set('cache-control', url.pathname.startsWith('/assets/') ? 'private, max-age=31536000, immutable' : 'private, no-cache');
     return out;
   },
