@@ -1,5 +1,5 @@
 import { difficultyShifted } from './fsrs';
-import { orderByDeviceStream } from './event-order';
+import { orderByLamport } from './event-order';
 import { nextStates } from './scheduler';
 import { CardState, RevlogType, type Card, type Rating, type ReviewEvent, type Revlog } from './types';
 
@@ -150,11 +150,11 @@ function recomputeReview(card: Card, event: ReviewEvent): { card: Card; revlog: 
 /**
  * Rebuilds one card's scheduling state from its event history.
  *
- * The earliest base revision supplies the starting snapshot. Per-device
- * streams retain deviceSequence order, then their available heads are merged
- * by timestamp and device ID. A cached result is accepted only when both its
- * base revision and scheduling state match the replay head; stale results are
- * recomputed from the stored rating and scheduler inputs.
+ * Events replay in canonical Lamport order (lamport, deviceId, eventId):
+ * causal across devices even when wall clocks skew, total and deterministic
+ * offline. A cached result is accepted only when both its base revision and
+ * scheduling state match the replay head; stale results are recomputed from
+ * the stored rating and scheduler inputs.
  */
 export function replayReviewEvents(
   localCard: Card,
@@ -171,13 +171,13 @@ export function replayReviewEvents(
     }
     if (!prior) unique.set(event.eventId, event);
   }
-  const events = orderByDeviceStream([...unique.values()]);
+  const events = orderByLamport([...unique.values()]);
   if (!events.length) return { card: localCard, revlogs: [], eventIds: [], leechEventIds: [] };
 
   const minBaseRev = Math.min(...events.map((event) => event.baseRev));
   const baseCandidates = events
     .filter((event) => event.baseRev === minBaseRev)
-    .sort((a, b) => a.deviceId.localeCompare(b.deviceId) || a.deviceSequence - b.deviceSequence || a.eventId.localeCompare(b.eventId));
+    .sort((a, b) => a.lamport - b.lamport || a.deviceId.localeCompare(b.deviceId) || a.deviceSequence - b.deviceSequence || a.eventId.localeCompare(b.eventId));
   const baseline = baseCandidates[0].baseState;
   if (baseCandidates.some((event) => !sameSchedulingState(event.baseState, baseline))) {
     throw new ReplayBaseConflictError(localCard.uid, minBaseRev);

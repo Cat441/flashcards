@@ -4,6 +4,7 @@ import { dayOf } from '../src/core/time';
 import { DEFAULT_CONFIG, nextStates } from '../src/core/scheduler';
 import { CardState, RevlogType, type Card, type ReviewEvent, type Revlog } from '../src/core/types';
 import { ReplayBaseConflictError, replayReviewEvents } from '../src/core/replay';
+import { orderByLamport } from '../src/core/event-order';
 
 const NOW = new Date(2026, 9, 29, 12, 0, 0).getTime();
 const ROLLOVER = 4;
@@ -42,6 +43,7 @@ function reviewEvent(
   deviceSequence: number,
   occurredAt: number,
   eventId: string,
+  lamport: number,
 ): ReviewEvent {
   const sched = {
     now: occurredAt,
@@ -73,13 +75,14 @@ function reviewEvent(
     difficulty: next.difficulty,
   };
   return {
-    v: 2,
+    v: 3,
     eventId,
     kind: 'review',
     cardUid: base.uid,
     deckUid: 'home-deck-uid',
     deviceId,
     deviceSequence,
+    lamport,
     occurredAt,
     baseRev: base.rev,
     baseState: { ...base },
@@ -95,8 +98,8 @@ describe('deterministic review replay', () => {
   it('replays concurrent Good and Again events identically across different local numeric IDs', () => {
     const baseA = card({ id: 100, noteId: 10, deckId: 20 });
     const baseB = card({ id: 900, noteId: 90, deckId: 200 });
-    const good = reviewEvent(baseA, 3, 'device-a', 1, NOW + 1_000, 'event-good');
-    const again = reviewEvent(baseA, 1, 'device-b', 1, NOW + 2_000, 'event-again');
+    const good = reviewEvent(baseA, 3, 'device-a', 1, NOW + 1_000, 'event-good', 1);
+    const again = reviewEvent(baseA, 1, 'device-b', 1, NOW + 2_000, 'event-again', 1);
 
     const replayA = replayReviewEvents(baseA, [good, again], 20);
     const replayB = replayReviewEvents(baseB, [again, good], 200);
@@ -126,8 +129,8 @@ describe('deterministic review replay', () => {
 
   it('uses cached results when the event base revision and state match', () => {
     const base = card();
-    const first = reviewEvent(base, 3, 'device-a', 1, NOW + 1_000, 'event-1');
-    const second = reviewEvent(first.result.card, 2, 'device-a', 2, NOW + 2_000, 'event-2');
+    const first = reviewEvent(base, 3, 'device-a', 1, NOW + 1_000, 'event-1', 1);
+    const second = reviewEvent(first.result.card, 2, 'device-a', 2, NOW + 2_000, 'event-2', 2);
     const replay = replayReviewEvents(base, [second, first], 20);
     expect(replay.card).toMatchObject({
       state: second.result.card.state,
@@ -142,7 +145,7 @@ describe('deterministic review replay', () => {
 
   it('preserves per-device causal order when the wall clock moves backwards', () => {
     const base = card();
-    const first = reviewEvent(base, 3, 'device-a', 1, NOW + 2_000, 'event-first');
+    const first = reviewEvent(base, 3, 'device-a', 1, NOW + 2_000, 'event-first', 1);
     const second = reviewEvent(
       { ...first.result.card, rev: first.result.card.rev },
       2,
@@ -150,6 +153,7 @@ describe('deterministic review replay', () => {
       2,
       NOW + 1_000,
       'event-second',
+      2,
     );
     const replay = replayReviewEvents(base, [second, first], 20);
     expect(replay.eventIds).toEqual(['event-first', 'event-second']);
@@ -158,9 +162,9 @@ describe('deterministic review replay', () => {
 
   it('preserves revision gaps caused by local-only card placement changes', () => {
     const base = card();
-    const first = reviewEvent(base, 3, 'device-a', 1, NOW + 1_000, 'event-1');
+    const first = reviewEvent(base, 3, 'device-a', 1, NOW + 1_000, 'event-1', 1);
     const gappedBase = { ...first.result.card, rev: base.rev + 2 };
-    const second = reviewEvent(gappedBase, 2, 'device-a', 2, NOW + 2_000, 'event-2');
+    const second = reviewEvent(gappedBase, 2, 'device-a', 2, NOW + 2_000, 'event-2', 2);
     const replay = replayReviewEvents(base, [first, second], 20);
     expect(replay.card.rev).toBe(gappedBase.rev + 1);
     expect(replay.eventIds).toEqual(['event-1', 'event-2']);
@@ -168,31 +172,59 @@ describe('deterministic review replay', () => {
 
   it('deduplicates repeated delivery by eventId', () => {
     const base = card();
-    const event = reviewEvent(base, 3, 'device-a', 1, NOW + 1_000, 'same-event');
+    const event = reviewEvent(base, 3, 'device-a', 1, NOW + 1_000, 'same-event', 1);
     const replay = replayReviewEvents(base, [event, event], 20);
     expect(replay.eventIds).toEqual(['same-event']);
     expect(replay.revlogs).toHaveLength(1);
     expect(replay.card.rev).toBe(2);
   });
 
-  it('uses device ID and per-device sequence as deterministic tie-breakers for equal timestamps', () => {
+  it('orders by Lamport before timestamp: a later-observed event sorts after despite an earlier wall clock', () => {
     const base = card();
-    const a = reviewEvent(base, 3, 'device-a', 1, NOW + 1_000, 'event-z');
-    const b = reviewEvent(base, 2, 'device-a', 2, NOW + 1_000, 'event-a');
-    const replay = replayReviewEvents(base, [a, b], 20);
+    // B's clock runs behind: B's event reads earlier, but B observed A's
+    // event first, so B's Lamport timestamp is strictly larger. Under the
+    // old (occurredAt, deviceId, eventId) order this replayed backwards.
+    const a = reviewEvent(base, 3, 'device-a', 1, NOW + 2_000, 'event-a', 5);
+    const b = reviewEvent(base, 2, 'device-b', 1, NOW + 1_000, 'event-b', 6);
+    const replay = replayReviewEvents(base, [b, a], 20);
+    expect(replay.eventIds).toEqual(['event-a', 'event-b']);
+  });
+
+  it('breaks equal Lamport timestamps by device ID, not by wall clock', () => {
+    const base = card();
+    const a = reviewEvent(base, 3, 'device-a', 1, NOW + 2_000, 'event-a', 1);
+    const b = reviewEvent(base, 2, 'device-b', 1, NOW + 1_000, 'event-b', 1);
+    const replay = replayReviewEvents(base, [b, a], 20);
+    expect(replay.eventIds).toEqual(['event-a', 'event-b']);
+  });
+
+  it('orders same-device events by Lamport when the wall clock moves backwards', () => {
+    const base = card();
+    const a = reviewEvent(base, 3, 'device-a', 1, NOW + 1_000, 'event-z', 1);
+    const b = reviewEvent(base, 2, 'device-a', 2, NOW + 1_000, 'event-a', 2);
+    const replay = replayReviewEvents(base, [b, a], 20);
     expect(replay.eventIds).toEqual(['event-z', 'event-a']);
+  });
+
+  it('breaks a full Lamport and device tie by event ID', () => {
+    const ordered = orderByLamport([
+      { eventId: 'event-b', lamport: 1, deviceId: 'device-a' },
+      { eventId: 'event-a', lamport: 1, deviceId: 'device-a' },
+    ]);
+    expect(ordered.map((item) => item.eventId)).toEqual(['event-a', 'event-b']);
   });
 
   it('replays manual scheduling patches without manufacturing review rows', () => {
     const base = card();
     const event: ReviewEvent = {
-      v: 2,
+      v: 3,
       eventId: 'manual-patch',
       kind: 'manual',
       cardUid: base.uid,
       deckUid: 'home-deck-uid',
       deviceId: 'device-a',
       deviceSequence: 1,
+      lamport: 1,
       occurredAt: NOW + 1_000,
       baseRev: base.rev,
       baseState: { ...base },
@@ -212,15 +244,16 @@ describe('deterministic review replay', () => {
 
   it('clears optional card fields when a manual patch carries null', () => {
     const base = card({ buried: 2, buriedDay: 20 });
-    const review = reviewEvent(base, 3, 'device-a', 1, NOW + 1_000, 'review-before-unbury');
+    const review = reviewEvent(base, 3, 'device-a', 1, NOW + 1_000, 'review-before-unbury', 1);
     const unbury: ReviewEvent = {
-      v: 2,
+      v: 3,
       eventId: 'manual-unbury',
       kind: 'manual',
       cardUid: base.uid,
       deckUid: 'home-deck-uid',
       deviceId: 'device-b',
       deviceSequence: 1,
+      lamport: 1,
       occurredAt: NOW + 2_000,
       baseRev: base.rev,
       baseState: { ...base },
@@ -240,23 +273,24 @@ describe('deterministic review replay', () => {
 
   it('rejects inconsistent base snapshots at the same base revision', () => {
     const base = card();
-    const a = reviewEvent(base, 3, 'device-a', 1, NOW + 1_000, 'event-a');
+    const a = reviewEvent(base, 3, 'device-a', 1, NOW + 1_000, 'event-a', 1);
     const differentBase = card({ ivl: 12 });
-    const b = reviewEvent(differentBase, 2, 'device-b', 1, NOW + 2_000, 'event-b');
+    const b = reviewEvent(differentBase, 2, 'device-b', 1, NOW + 2_000, 'event-b', 1);
     expect(() => replayReviewEvents(base, [a, b], 20)).toThrow(ReplayBaseConflictError);
   });
 
   it('replays supported manual scheduling events when their cached base no longer matches', () => {
     const base = card();
-    const first = reviewEvent(base, 3, 'device-a', 1, NOW + 1_000, 'event-review');
+    const first = reviewEvent(base, 3, 'device-a', 1, NOW + 1_000, 'event-review', 1);
     const manual: ReviewEvent = {
-      v: 2,
+      v: 3,
       eventId: 'event-forget',
       kind: 'manual',
       cardUid: base.uid,
       deckUid: 'home-deck-uid',
       deviceId: 'device-b',
       deviceSequence: 1,
+      lamport: 1,
       occurredAt: NOW + 2_000,
       baseRev: base.rev,
       baseState: { ...base },

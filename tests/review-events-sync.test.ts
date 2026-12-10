@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { Collection } from '../src/core/collection';
+import { orderByLamport } from '../src/core/event-order';
 import { MemoryPersistence } from '../src/core/db';
 import { difficultyShifted } from '../src/core/fsrs';
 import { dayOf } from '../src/core/time';
@@ -10,7 +11,8 @@ import { CardState, type Card, type DeckConfig, type ReviewEvent, type Revlog } 
 const NOW = new Date(2026, 9, 29, 12, 0, 0).getTime();
 
 async function makeCollection() {
-  const col = new Collection(new MemoryPersistence());
+  const persistence = new MemoryPersistence();
+  const col = new Collection(persistence);
   col.clock = () => NOW;
   await col.load();
   const deck = col.getOrCreateDeck('Sync');
@@ -31,7 +33,38 @@ async function makeCollection() {
   });
   card = col.cards.get(card.id)!;
   await col.flush();
-  return { col, deck, card };
+  return { col, deck, card, persistence };
+}
+
+/**
+ * A second device starting from the first device's exact base rows: same
+ * card/note/deck UIDs and revs, but its own device identity, Lamport clock,
+ * and an empty event log. Only the entity stores are copied; meta (device,
+ * clocks) and the event log stay per-device.
+ */
+function cloneBaseRows(source: MemoryPersistence): MemoryPersistence {
+  const target = new MemoryPersistence();
+  for (const store of ['cards', 'notes', 'notetypes', 'decks', 'configs'] as const) {
+    const rows = source.data.get(store);
+    if (rows) target.data.set(store, new Map([...rows].map(([k, v]) => [k, structuredClone(v)])));
+  }
+  return target;
+}
+
+async function loadDevice(persistence: MemoryPersistence) {
+  const col = new Collection(persistence);
+  col.clock = () => NOW;
+  await col.load();
+  const card = [...col.cards.values()][0];
+  const deck = col.decks.get(card.deckId)!;
+  return { col, deck, card, persistence };
+}
+
+/** The scheduling fields two devices must agree on after exchanging events. */
+const DERIVED_FIELDS = ['state', 'due', 'ivl', 'ease', 'reps', 'lapses', 'stability', 'difficulty', 'rev'] as const;
+
+function expectSameDerivedState(a: Card, b: Card) {
+  for (const field of DERIVED_FIELDS) expect(b[field]).toBe(a[field]);
 }
 
 function remoteReview(base: Card, deckUid: string, conf: DeckConfig): ReviewEvent {
@@ -68,13 +101,14 @@ function remoteReview(base: Card, deckUid: string, conf: DeckConfig): ReviewEven
     difficulty: next.difficulty,
   };
   return {
-    v: 2,
+    v: 3,
     eventId,
     kind: 'review',
     cardUid: base.uid,
     deckUid,
     deviceId: 'remote-device',
     deviceSequence: 1,
+    lamport: 1,
     occurredAt,
     baseRev: base.rev,
     baseState: { ...foreign },
@@ -166,5 +200,102 @@ describe('remote review event application', () => {
     expect(events[3].deckUid).toBe(destination.uid);
     expect(col.cards.get(card.id)?.deckId).toBe(destination.id);
     expect(deck.uid).not.toBe(destination.uid);
+  });
+});
+
+describe('two-device Lamport ordering (SYNC_TEST_PLAN §1)', () => {
+  it('concurrent Good and Again reviews converge to the same derived state on both devices', async () => {
+    const a = await makeCollection();
+    const baseRows = cloneBaseRows(a.persistence);
+    const b = await loadDevice(cloneBaseRows(a.persistence));
+    await a.col.answer(a.card.id, 3, 750);
+    await b.col.answer(b.card.id, 1, 900);
+    const eventA = [...a.col.events.values()][0];
+    const eventB = [...b.col.events.values()][0];
+    expect(eventA.lamport).toBe(1);
+    expect(eventB.lamport).toBe(1);
+
+    expect(await b.col.applyReviewEvents([eventA])).toBe(1);
+    expect(await a.col.applyReviewEvents([eventB])).toBe(1);
+    const derivedA = a.col.cards.get(a.card.id)!;
+    const derivedB = b.col.cards.get(b.card.id)!;
+    expect(a.col.events.size).toBe(2);
+    expect(b.col.events.size).toBe(2);
+    expect(a.col.revlog.size).toBe(2);
+    expect(b.col.revlog.size).toBe(2);
+    expectSameDerivedState(derivedA, derivedB);
+
+    // Delivery order must not matter: a third device applying the same two
+    // events in the opposite order derives the same state, with revlog rows
+    // in canonical Lamport order.
+    const c = await loadDevice(baseRows);
+    expect(await c.col.applyReviewEvents([eventB, eventA])).toBe(2);
+    expectSameDerivedState(derivedA, c.col.cards.get(c.card.id)!);
+    expect([...c.col.revlog.values()].map((row) => row.eventId)).toEqual(
+      orderByLamport([eventA, eventB]).map((event) => event.eventId),
+    );
+  });
+
+  it('a review made after pulling another device sorts after it despite a slower wall clock', async () => {
+    const a = await makeCollection();
+    const b = await loadDevice(cloneBaseRows(a.persistence));
+    await a.col.answer(a.card.id, 3, 750);
+    const eventA = [...a.col.events.values()][0];
+    expect(await b.col.applyReviewEvents([eventA])).toBe(1);
+
+    // B's clock runs 2 hours behind A's; B reviews after pulling A's event.
+    b.col.clock = () => NOW - 2 * 3_600_000;
+    await b.col.answer(b.card.id, 3, 900);
+    const eventB = [...b.col.events.values()].find((event) => event.eventId !== eventA.eventId)!;
+    expect(eventB.occurredAt).toBeLessThan(eventA.occurredAt);
+    expect(eventB.lamport).toBeGreaterThan(eventA.lamport);
+
+    expect(await a.col.applyReviewEvents([eventB])).toBe(1);
+    const derivedA = a.col.cards.get(a.card.id)!;
+    const derivedB = b.col.cards.get(b.card.id)!;
+    // B displayed eventB's result at review time; the derived state must
+    // equal it, because eventB replayed from eventA's result rather than
+    // from the shared base. Under (occurredAt, deviceId, eventId) ordering
+    // this derived a different interval.
+    expect(derivedB.ivl).toBe(eventB.result.card.ivl);
+    expect(derivedB.due).toBe(eventB.result.card.due);
+    expectSameDerivedState(derivedA, derivedB);
+  });
+
+  it('concurrent events with equal Lamport timestamps order identically regardless of delivery order', async () => {
+    const a = await makeCollection();
+    const b = await loadDevice(cloneBaseRows(a.persistence));
+    await a.col.answer(a.card.id, 3, 750);
+    await b.col.answer(b.card.id, 1, 900);
+    const eventA = [...a.col.events.values()][0];
+    const eventB = [...b.col.events.values()][0];
+    expect(eventA.lamport).toBe(eventB.lamport);
+
+    const c = await loadDevice(cloneBaseRows(a.persistence));
+    const d = await loadDevice(cloneBaseRows(a.persistence));
+    expect(await c.col.applyReviewEvents([eventA, eventB])).toBe(2);
+    expect(await d.col.applyReviewEvents([eventB, eventA])).toBe(2);
+    expectSameDerivedState(c.col.cards.get(c.card.id)!, d.col.cards.get(d.card.id)!);
+    expect([...c.col.revlog.values()].map((row) => row.eventId)).toEqual(
+      [...d.col.revlog.values()].map((row) => row.eventId),
+    );
+  });
+
+  it('the Lamport clock survives a restart and keeps ticking past stored events', async () => {
+    const { col, card, persistence } = await makeCollection();
+    await col.answer(card.id, 3, 500);
+    const first = [...col.events.values()][0];
+    expect(first.lamport).toBe(1);
+    expect(col.lamport).toBe(1);
+    await col.flush();
+
+    const reloaded = new Collection(persistence);
+    reloaded.clock = () => NOW;
+    await reloaded.load();
+    expect(reloaded.lamport).toBe(1);
+    await reloaded.answer(card.id, 3, 500);
+    const second = [...reloaded.events.values()].find((event) => event.eventId !== first.eventId)!;
+    expect(second.lamport).toBe(2);
+    expect(reloaded.lamport).toBe(2);
   });
 });

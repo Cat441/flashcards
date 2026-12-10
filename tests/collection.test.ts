@@ -495,7 +495,7 @@ describe('durable review event log', () => {
     expect(events.map((event) => event.deckUid)).toEqual([deck.uid, deck.uid]);
   });
 
-  it('migrates stored v1 review events to compact v2 memory snapshots', async () => {
+  it('migrates stored v1 review events to compact v3 memory snapshots', async () => {
     const persistence = new MemoryPersistence();
     const col = new Collection(persistence);
     col.clock = () => T0;
@@ -533,14 +533,15 @@ describe('durable review event log', () => {
     reloaded.clock = () => T0;
     await reloaded.load();
     const migrated = reloaded.events.get(current.eventId)!;
-    expect(migrated.v).toBe(2);
+    expect(migrated.v).toBe(3);
+    expect(migrated.lamport).toBe(current.deviceSequence);
     expect(migrated.sched?.baseMemoryState).toEqual({
       stability: reviewCard.stability,
       difficulty: reviewCard.difficulty,
     });
     expect(migrated.sched).not.toHaveProperty('revlogs');
     await reloaded.flush();
-    expect((persistence.data.get('events')!.get(current.eventId) as { v: number }).v).toBe(2);
+    expect((persistence.data.get('events')!.get(current.eventId) as { v: number }).v).toBe(3);
   });
 
   it('undoes a review with a compensating event and preserves its revlog', async () => {

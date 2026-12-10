@@ -126,6 +126,12 @@ export class Collection {
   deviceId = '';
   /** Per-device monotonic event counter (IndexedDB meta `deviceSequence`). */
   deviceSequence = 0;
+  /**
+   * Lamport clock (IndexedDB meta `lamport`, per account). Ticked on every
+   * local event, advanced past every pulled event (design §6.0). Survives
+   * restart and sign-out; it is never reset while events exist.
+   */
+  lamport = 0;
   /** Answered tap intents (`${cardId}:${intentId}`) -> eventId; a re-fired tap reuses its event. */
   private answeredIntents = new Map<string, string>();
   version = 0;
@@ -191,6 +197,13 @@ export class Collection {
       for (const event of this.events.values()) {
         if (event.deviceId === this.deviceId) this.deviceSequence = Math.max(this.deviceSequence, event.deviceSequence);
       }
+    }
+    // The Lamport clock resumes past every stored event, so a restart (or a
+    // sign-out and back in) can never re-issue a timestamp already in the log.
+    const lam = meta.find((m) => m.key === 'lamport')?.value;
+    this.lamport = typeof lam === 'number' ? lam : 0;
+    for (const event of this.events.values()) {
+      this.lamport = Math.max(this.lamport, event.lamport);
     }
     this.localMeta = (meta.find((m) => m.key === 'local')?.value as Record<string, unknown>) ?? {};
     const mediaNames = (this.persistence as { mediaNames?: () => Promise<string[]> }).mediaNames;
@@ -367,23 +380,35 @@ export class Collection {
    * (undo) or applying a remote record keeps the rev it carries.
    */
   private migrateReviewEvent(event: ReviewEvent): ReviewEvent {
-    if (event.v === 2) return event;
-    if (event.v !== 1) throw new Error(`Unsupported review event schema version: ${event.v}`);
-    if (event.kind === 'review' && event.sched) {
-      const { revlogs = [], ...sched } = event.sched;
-      const baseMemoryState =
-        sched.scheduler === 'fsrs' && event.baseState.state !== CardState.New
-          ? currentMemory(
-              event.baseState,
-              normalizeWeights(sched.conf.fsrsParams),
-              sched.conf.historicalRetention ?? 0.9,
-              revlogs,
-              sched,
-            )
-          : null;
-      return { ...event, v: 2, sched: { ...sched, baseMemoryState } };
+    let current = event;
+    if (current.v === 1) {
+      if (current.kind === 'review' && current.sched) {
+        const { revlogs = [], ...sched } = current.sched;
+        const baseMemoryState =
+          sched.scheduler === 'fsrs' && current.baseState.state !== CardState.New
+            ? currentMemory(
+                current.baseState,
+                normalizeWeights(sched.conf.fsrsParams),
+                sched.conf.historicalRetention ?? 0.9,
+                revlogs,
+                sched,
+              )
+            : null;
+        current = { ...current, v: 2, sched: { ...sched, baseMemoryState } };
+      } else {
+        current = { ...current, v: 2 };
+      }
     }
-    return { ...event, v: 2 };
+    if (current.v === 2) {
+      // v3 adds the Lamport timestamp. Events written before it never left
+      // this device (no transport exists yet), so the per-device sequence —
+      // which already preserves each device's causal order — is a sound
+      // Lamport value for them.
+      const lamport = (current as unknown as { lamport?: number }).lamport ?? current.deviceSequence;
+      return { ...current, v: 3, lamport };
+    }
+    if (current.v !== 3) throw new Error(`Unsupported review event schema version: ${event.v}`);
+    return current;
   }
 
   private putEvent(rawEvent: ReviewEvent) {
@@ -394,6 +419,26 @@ export class Collection {
     if (event.deviceId === this.deviceId && event.deviceSequence > this.deviceSequence) {
       this.deviceSequence = event.deviceSequence;
       this.queuePut('meta', 'deviceSequence', { key: 'deviceSequence', value: this.deviceSequence });
+    }
+    this.observeLamport(event.lamport);
+  }
+
+  /**
+   * Lamport tick: every local event carries a timestamp strictly greater
+   * than every event this device has seen. Persisted in meta in the same
+   * flush batch as the event.
+   */
+  private tickLamport(): number {
+    this.lamport += 1;
+    this.queuePut('meta', 'lamport', { key: 'lamport', value: this.lamport });
+    return this.lamport;
+  }
+
+  /** Lamport observe: a pulled event advances the clock past its timestamp. */
+  private observeLamport(remoteLamport: number): void {
+    if (remoteLamport > this.lamport) {
+      this.lamport = remoteLamport;
+      this.queuePut('meta', 'lamport', { key: 'lamport', value: this.lamport });
     }
   }
 
@@ -589,6 +634,7 @@ export class Collection {
     const journalDirtyBefore = this.journalDirty;
     const lastIdBefore = this.lastId;
     const deviceSequenceBefore = this.deviceSequence;
+    const lamportBefore = this.lamport;
     this.op = op;
     try {
       const result = fn();
@@ -612,6 +658,7 @@ export class Collection {
       this.journalDirty = journalDirtyBefore;
       this.lastId = lastIdBefore;
       this.deviceSequence = deviceSequenceBefore;
+      this.lamport = lamportBefore;
       this.reindex();
       throw error;
     } finally {
@@ -774,7 +821,7 @@ export class Collection {
     for (const rawEvent of remoteEvents) {
       const event = this.migrateReviewEvent(rawEvent);
       if (
-        event.v !== 2 ||
+        event.v !== 3 ||
         !event.eventId ||
         (event.kind !== 'review' && event.kind !== 'manual') ||
         !event.cardUid ||
@@ -784,6 +831,8 @@ export class Collection {
         !event.deviceId ||
         !Number.isSafeInteger(event.deviceSequence) ||
         event.deviceSequence < 1 ||
+        !Number.isSafeInteger(event.lamport) ||
+        event.lamport < 1 ||
         !Number.isFinite(event.occurredAt) ||
         !Number.isSafeInteger(event.baseRev) ||
         event.baseRev < 0
@@ -1393,13 +1442,14 @@ export class Collection {
           throw new Error('Review event is missing stable deck or device identity');
         }
         this.putEvent({
-          v: 2,
+          v: 3,
           eventId,
           kind: 'review',
           cardUid: card.uid,
           deckUid: homeDeck.uid,
           deviceId: this.deviceId,
           deviceSequence: revlog.deviceSequence,
+          lamport: this.tickLamport(),
           occurredAt: now,
           baseRev: card.rev,
           baseState,
@@ -1523,13 +1573,14 @@ export class Collection {
       this.queuePut('meta', 'deviceSequence', { key: 'deviceSequence', value: this.deviceSequence });
     }
     this.putEvent({
-      v: 2,
+      v: 3,
       eventId,
       kind: 'manual',
       cardUid: baseState.uid,
       deckUid: homeDeck.uid,
       deviceId: this.deviceId,
       deviceSequence,
+      lamport: this.tickLamport(),
       occurredAt,
       baseRev: baseState.rev,
       baseState: CLONE(baseState),
