@@ -6,8 +6,9 @@
   "license": "GPL-3.0-only",
   "type": "module",
   "scripts": {
+    "predev": "node scripts/make-icons.mjs",
     "dev": "vite",
-    "build": "tsc --noEmit && vite build && node scripts/check-dist.mjs",
+    "build": "node scripts/make-icons.mjs && tsc --noEmit && vite build && node scripts/check-dist.mjs",
     "preview": "vite preview",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",

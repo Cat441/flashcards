@@ -103,14 +103,23 @@ export function App() {
   }
   void b;
 
+  const isIOS =
+    /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const isStandalone =
+    matchMedia('(display-mode: standalone)').matches ||
+    (navigator as Navigator & { standalone?: boolean }).standalone === true;
+  const showStorageWarning = storageStatus && (!storageStatus.persisted || (isIOS && !isStandalone));
   const hideTabs = head === 'study' || head === 'add' || head === 'edit';
   return (
     <>
-      {storageStatus && !storageStatus.persisted && !storageDismissed && (
+      {storageStatus && showStorageWarning && !storageDismissed && (
         <div class="storage-banner" role="alert">
           <span>
-            Storage is not persistent in this browser, so your cards could be deleted if you don't open the app for a while. Add the
-            app to your home screen for reliable offline storage.
+            {!storageStatus.persisted && <>This browser has not granted persistent storage, so it may evict local data under storage pressure. </>}
+            {isIOS && !isStandalone && <>Safari can also remove website data after seven days without site interaction. Install the Home Screen app before importing cards; its storage is separate from Safari tabs, so export a backup before switching. </>}
+            Export backups regularly.{' '}
+            <a href="https://github.com/stevenfarless/flashcards/blob/main/docs/ios-storage.md" target="_blank" rel="noreferrer">iPhone storage guide</a>.
           </span>
           <button aria-label="Dismiss" onClick={dismissStorage}>
             ✕

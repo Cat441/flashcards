@@ -11,3 +11,7 @@ dist/
 .dev.vars
 .env*
 .DS_Store
+
+# Generated PWA icons and iPhone startup images
+/public/icon-1024.png
+/public/apple-splash-*.png

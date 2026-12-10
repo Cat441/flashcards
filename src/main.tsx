@@ -16,6 +16,19 @@ async function start() {
   }
   applyTheme();
   render(<App />, root);
+  // Prompt before activating an update so an in-progress study session is not
+  // interrupted. The app shell is precached, so navigation falls back to the
+  // local index.html when the device is offline.
+  let updateSW: (reloadPage?: boolean) => Promise<void> = async () => {};
+  updateSW = registerSW({
+    immediate: true,
+    onNeedRefresh() {
+      toast('A new version is ready.', { label: 'Update', run: () => void updateSW(true) });
+    },
+    onOfflineReady() {
+      toast('The app is ready to use offline.');
+    },
+  });
   // A failed flush keeps its data queued for retry (see Collection.flush),
   // but the user must hear about it: surface it here instead of letting it
   // fail silently or as an unhandled rejection.
@@ -32,13 +45,11 @@ async function start() {
     if (document.visibilityState === 'hidden') void col.flush().catch(() => {});
   });
   window.addEventListener('pagehide', () => void col.flush().catch(() => {}));
-  // Persistent storage keeps IndexedDB from being evicted (notably iOS
-  // Safari's 7-day cap for sites not added to the home screen). If it is
-  // not granted, the app shows a non-blocking warning banner instead of
-  // silently continuing as if storage were durable.
+  // Persistent storage can reduce automatic eviction under storage
+  // pressure. Safari's seven-day inactivity cleanup is a separate policy;
+  // iPhone users should install and use the Home Screen web app.
   void refreshStorageStatus();
   void startServerSync();
 }
 
 void start();
-registerSW({ immediate: true });

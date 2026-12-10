@@ -19,8 +19,8 @@ function StorageGroup() {
         <Row
           sub={
             status.persisted
-              ? 'Persistent storage is on — the browser will not delete your data to free space.'
-              : 'Not persistent — add the app to your home screen so the browser keeps your data.'
+              ? 'Persistent storage is granted. Automatic eviction is restricted, but you can still clear site data or uninstall the app.'
+              : 'Persistent storage was not granted. The browser may evict local data under storage pressure; export backups regularly.'
           }
           value={used && quota ? `${used} of ${quota}` : used ?? undefined}
         >

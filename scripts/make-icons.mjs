@@ -50,6 +50,57 @@ function png(size, full) {
   const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(size, 0); ihdr.writeUInt32BE(size, 4); ihdr[8] = 8; ihdr[9] = 6;
   return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
 }
+function splashPng(width, height) {
+  const ss = 2;
+  const raw = Buffer.alloc(height * (width * 4 + 1));
+  const bg = [0xf2, 0xf2, 0xf7];
+  const iconSize = Math.round(Math.min(width, height) * 0.3);
+  const left = (width - iconSize) / 2;
+  const top = (height - iconSize) / 2;
+  for (let y = 0; y < height; y++) {
+    raw[y * (width * 4 + 1)] = 0;
+    for (let x = 0; x < width; x++) {
+      let r = 0, g = 0, b = 0;
+      for (let sy = 0; sy < ss; sy++) for (let sx = 0; sx < ss; sx++) {
+        const px = x + (sx + 0.5) / ss;
+        const py = y + (sy + 0.5) / ss;
+        let c = bg;
+        if (px >= left && px < left + iconSize && py >= top && py < top + iconSize) {
+          c = color(((px - left) / iconSize) * 512, ((py - top) / iconSize) * 512, true);
+        }
+        r += c[0]; g += c[1]; b += c[2];
+      }
+      const o = y * (width * 4 + 1) + 1 + x * 4;
+      raw[o] = r / (ss * ss); raw[o + 1] = g / (ss * ss); raw[o + 2] = b / (ss * ss); raw[o + 3] = 255;
+    }
+  }
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 6;
+  return Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    chunk('IHDR', ihdr),
+    chunk('IDAT', deflateSync(raw)),
+    chunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
 writeFileSync('public/icon-192.png', png(192, false));
 writeFileSync('public/icon-512.png', png(512, true));
+writeFileSync('public/icon-1024.png', png(1024, true));
 writeFileSync('public/apple-touch-icon.png', png(180, true));
+
+for (const [width, height] of [
+  [750, 1334],
+  [1080, 2340],
+  [1170, 2532],
+  [1179, 2556],
+  [1206, 2622],
+  [1284, 2778],
+  [1290, 2796],
+  [1320, 2868],
+]) {
+  writeFileSync(`public/apple-splash-${width}x${height}.png`, splashPng(width, height));
+}
