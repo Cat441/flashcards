@@ -6,16 +6,34 @@ export interface DeviceOrderedItem {
   deviceSequence?: number;
 }
 
+/** A review event carrying the causal ordering key (FIREBASE_SYNC_DESIGN.md §6.0). */
+export interface LamportOrderedItem {
+  eventId: string;
+  lamport: number;
+  deviceId: string;
+}
+
+/**
+ * Canonical event-log order: (lamport, deviceId, eventId). Total and
+ * deterministic across devices without server coordination, and causal: an
+ * event created after observing another carries a strictly larger lamport,
+ * so it always sorts after it even when wall clocks skew.
+ */
+export function orderByLamport<T extends LamportOrderedItem>(items: readonly T[]): T[] {
+  return [...items].sort(
+    (a, b) => a.lamport - b.lamport || a.deviceId.localeCompare(b.deviceId) || a.eventId.localeCompare(b.eventId),
+  );
+}
+
 function timestamp(item: DeviceOrderedItem): number {
   return item.occurredAt ?? item.id ?? 0;
 }
 
 /**
- * Deterministic k-way merge of per-device streams.
- *
- * Device sequence is causal within one device and therefore takes priority
- * over wall-clock time within that stream. The available stream heads are
- * merged by timestamp, device ID, sequence, and event ID.
+ * Deterministic k-way merge of per-device streams. Still used for revlog
+ * rows, which carry no lamport: device sequence is causal within one device
+ * and therefore takes priority over wall-clock time within that stream.
+ * The review-event log itself orders by Lamport (orderByLamport above).
  */
 export function orderByDeviceStream<T extends DeviceOrderedItem>(items: readonly T[]): T[] {
   const streams = new Map<string, T[]>();

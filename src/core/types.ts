@@ -237,13 +237,22 @@ export interface Revlog {
 
 /** Immutable review intent plus its local result cache and delivery state. */
 export interface ReviewEvent {
-  v: 1 | 2;
+  v: 1 | 2 | 3;
   eventId: string;
   kind: 'review' | 'manual';
   cardUid: string;
   deckUid: string;
   deviceId: string;
   deviceSequence: number;
+  /**
+   * Lamport timestamp: the causal ordering key (FIREBASE_SYNC_DESIGN.md §6.0).
+   * One Lamport clock per account, persisted in meta: ticked on every local
+   * event, advanced past every pulled event. Canonical replay order is
+   * (lamport, deviceId, eventId). Wall-clock `occurredAt` is never the
+   * ordering key: clocks skew, and an event created after observing another
+   * must sort after it even when its wall clock reads earlier.
+   */
+  lamport: number;
   occurredAt: number;
   baseRev: number;
   baseState: Card;
