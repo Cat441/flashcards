@@ -437,7 +437,13 @@ export function Study({ deckId, tourNonce = 0, onTourConsumed, onTourActiveChang
               html={showAnswer ? rendered.answer : rendered.question}
               css={nt.css}
               className={`card${card.ord + 1}`}
-              autoplay
+              // No autoplay while the tour runs: the tour drives the card
+              // face from its step, so a dot tap across the front/back
+              // boundary would otherwise replay the card audio on every
+              // flip. Autoplay resumes when the tour ends (it is an
+              // effect dep in CardView), so the word plays once for the
+              // real study session.
+              autoplay={tourStep === null}
             />
             {swipe && swipeAction !== 'none' && (
               <div

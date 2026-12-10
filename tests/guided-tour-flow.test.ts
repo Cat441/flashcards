@@ -2,7 +2,7 @@
  * @vitest-environment jsdom
  */
 import 'fake-indexeddb/auto';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { h, render } from 'preact';
 import { useState } from 'preact/hooks';
 import { GuidedTour, TOUR_STEPS } from '../src/ui/GuidedTour';
@@ -13,6 +13,9 @@ import { NT_BASIC } from '../src/core/notetypes';
 // Preact schedules effects on requestAnimationFrame; a plain microtask
 // tick is not enough for them to flush in jsdom.
 const tick = () => new Promise<void>((r) => setTimeout(r, 50));
+// CardView autoplays 50ms after its effect runs; wait past that so an
+// unexpected play has time to happen (and be caught) before asserting.
+const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 /** Distinct rects per tour target so spotlight/bubble geometry is exercised. */
 const RECTS: Record<string, { x: number; y: number; width: number; height: number }> = {
@@ -259,6 +262,52 @@ describe('Study tour integration', () => {
     await tick();
     await tick();
     expect(container.querySelector('[data-tour="showAnswer"]')).not.toBeNull();
+  });
+
+  it('does not autoplay card audio while the tour jumps across the front/back boundary, and resumes after the tour ends', async () => {
+    const deck = col.getOrCreateDeck('Tour Audio Test');
+    col.addNote(NT_BASIC, ['Front? [sound:word.mp3]', 'Back!'], [], deck.id);
+    // jsdom has no media playback; count play() calls instead.
+    const play = vi.spyOn(window.HTMLAudioElement.prototype, 'play').mockImplementation(() => Promise.resolve());
+    try {
+      render(h(Study, { deckId: deck.id }), container);
+      await tick();
+      await tick();
+      expect(bubble()).not.toBeNull();
+      // The tour auto-starts on the front: the word must not speak.
+      await wait(150);
+      expect(play).not.toHaveBeenCalled();
+      // Each dot jump across the front/back boundary flips the card face,
+      // which used to replay the word's audio on every flip.
+      clickDot(2);
+      await tick();
+      await tick();
+      await wait(150);
+      expect(bubbleTitle()).toBe(TOUR_STEPS[2].title);
+      clickDot(0);
+      await tick();
+      await tick();
+      await wait(150);
+      expect(bubbleTitle()).toBe(TOUR_STEPS[0].title);
+      clickDot(3);
+      await tick();
+      await tick();
+      await wait(150);
+      expect(play).not.toHaveBeenCalled();
+      // Finishing the tour restores normal autoplay for the real session:
+      // the word plays once, on the front of the card.
+      clickDot(6);
+      await tick();
+      await tick();
+      clickButton('Start studying');
+      await tick();
+      await tick();
+      await wait(150);
+      expect(document.querySelector('.tour-bubble')).toBeNull();
+      expect(play).toHaveBeenCalledTimes(1);
+    } finally {
+      play.mockRestore();
+    }
   });
 
   it('does not auto-start once the tutorial was seen', async () => {
