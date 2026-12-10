@@ -57,31 +57,53 @@ const FUZZ_RANGES = [
   { start: 20, end: Infinity, factor: 0.05 },
 ];
 
-/** Anki's fuzz window for an interval. */
-export function fuzzRange(ivl: number, elapsed: number): [number, number] {
-  if (ivl < 2.5) return [Math.round(ivl), Math.round(ivl)];
-  let delta = 1;
-  for (const r of FUZZ_RANGES) delta += r.factor * Math.max(Math.min(ivl, r.end) - r.start, 0);
-  let lo = Math.max(2, Math.round(ivl - delta));
-  const hi = Math.round(ivl + delta);
-  if (ivl > elapsed) lo = Math.max(lo, elapsed + 1);
-  return [Math.min(lo, hi), hi];
+/** The amount of review fuzz applied in both directions. */
+function fuzzDelta(interval: number): number {
+  if (interval < 2.5) return 0;
+  return FUZZ_RANGES.reduce(
+    (delta, range) => delta + range.factor * Math.max(Math.min(interval, range.end) - range.start, 0),
+    1,
+  );
 }
 
-/** Rounds, fuzzes and bounds an interval: result is in [minimum, maxIvl]. */
+/** Anki-compatible unbounded review fuzz range for a floating-point interval. */
+export function fuzzRange(interval: number): [number, number] {
+  const delta = fuzzDelta(interval);
+  return [Math.round(interval - delta), Math.round(interval + delta)];
+}
+
+/** Constrain the fuzz range and retain a two-value range when the maximum permits it. */
+export function constrainedFuzzBounds(interval: number, minimum: number, maximum: number): [number, number] {
+  const min = Math.min(minimum, maximum);
+  const bounded = Math.min(Math.max(interval, min), maximum);
+  let [lower, upper] = fuzzRange(bounded);
+  lower = Math.min(Math.max(lower, min), maximum);
+  upper = Math.min(Math.max(upper, min), maximum);
+  if (upper === lower && upper > 2 && upper < maximum) upper = lower + 1;
+  return [lower, upper];
+}
+
+/** Minimum FSRS review interval that prevents fuzz from shortening the prior interval. */
+export function minimumReviewFuzzInterval(interval: number, previousInterval: number, maximum: number): number {
+  const rounded = Math.round(interval);
+  const [, upper] = constrainedFuzzBounds(interval, 1, maximum);
+  if (rounded > previousInterval) return previousInterval + 1;
+  if (previousInterval <= upper) return previousInterval;
+  return 0;
+}
+
+/** Apply Anki-compatible fuzz, minimum, and maximum constraints. */
 export function constrainedIvl(
   raw: number,
   minimum: number,
   maxIvl: number,
-  elapsed: number,
   fuzz: boolean,
   rand: number,
 ): number {
-  const ivl = Math.max(1, Math.round(raw));
-  let [lo, hi] = fuzz ? fuzzRange(ivl, elapsed) : [ivl, ivl];
-  lo = Math.min(Math.max(lo, minimum), maxIvl);
-  hi = Math.min(Math.max(hi, minimum), maxIvl);
-  return Math.max(1, Math.min(Math.floor(rand * (hi - lo + 1) + lo), hi));
+  const min = Math.max(1, Math.min(minimum, maxIvl));
+  if (!fuzz) return Math.max(1, Math.min(Math.round(raw), maxIvl));
+  const [lower, upper] = constrainedFuzzBounds(raw, min, maxIvl);
+  return Math.max(1, Math.min(Math.floor(lower + rand * (1 + upper - lower)), maxIvl));
 }
 
 type StepResult = { kind: 'step'; step: number; mins: number } | { kind: 'graduate'; easy: boolean };
