@@ -269,6 +269,8 @@ export interface ReviewEvent {
   result: {
     card: Card;
     revlog?: Revlog;
+    /** Whether this review crossed the configured leech threshold. */
+    leech?: boolean;
   };
   delivery: 'pending' | 'acked';
 }
