@@ -488,6 +488,45 @@ describe('durable review event log', () => {
     expect(events.map((event) => event.deckUid)).toEqual([deck.uid, deck.uid]);
   });
 
+  it('undoes a review with a compensating event and preserves its revlog', async () => {
+    const { col } = await make(1);
+    const card = [...col.cards.values()][0];
+    const base = { ...card };
+    await col.answer(card.id, 3, 650);
+    const review = [...col.events.values()][0];
+    expect(col.revlog.size).toBe(1);
+
+    col.undo();
+    expect(col.events.size).toBe(2);
+    expect(col.revlog.size).toBe(1);
+    const compensation = [...col.events.values()].find((event) => event.eventId !== review.eventId)!;
+    expect(compensation.kind).toBe('manual');
+    expect(compensation.manual?.action).toBe('patch');
+    expect(compensation.baseRev).toBe(review.result.card.rev);
+    expect(col.cards.get(card.id)).toMatchObject({
+      state: base.state,
+      due: base.due,
+      ivl: base.ivl,
+      reps: base.reps,
+      rev: base.rev + 2,
+    });
+
+    await col.flush();
+    const reloaded = new Collection(col.persistence);
+    reloaded.clock = () => T0;
+    await reloaded.load();
+    await reloaded.replayStoredEvents();
+    expect(reloaded.events.size).toBe(2);
+    expect(reloaded.revlog.size).toBe(1);
+    expect(reloaded.cards.get(card.id)).toMatchObject({
+      state: base.state,
+      due: base.due,
+      ivl: base.ivl,
+      reps: base.reps,
+      rev: base.rev + 2,
+    });
+  });
+
   it('rotates legacy device sequence once so preview-only history does not create event gaps', async () => {
     const persistence = new MemoryPersistence();
     persistence.data.set('meta', new Map<IDBValidKey, unknown>([
