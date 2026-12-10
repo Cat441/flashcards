@@ -20,7 +20,7 @@ function StorageGroup() {
           sub={
             status.persisted
               ? 'Persistent storage is granted. Automatic eviction is restricted, but you can still clear site data or uninstall the app.'
-              : 'Persistent storage was not granted. The browser may evict local data under storage pressure; export backups regularly.'
+              : undefined
           }
           value={used && quota ? `${used} of ${quota}` : used ?? undefined}
         >
@@ -38,7 +38,7 @@ function SyncGroup() {
       <>
         <div class="group-title">Sync</div>
         <div class="group">
-          <Row sub="Served without the sync API (static hosting or local dev). Data lives only in this browser.">Local only</Row>
+          <Row sub="Served without the sync API (static hosting or local dev).">Local only</Row>
         </div>
       </>
     );

@@ -131,9 +131,8 @@ export function App() {
       {storageStatus && showBanner && !storageDismissed && (
         <div class="storage-banner" role="alert">
           <span>
-            {!storageStatus.persisted && <>This browser has not granted persistent storage, so it may evict local data under storage pressure. </>}
+            {!storageStatus.persisted && <>Your cards live in this browser. Back up now and then. </>}
             {isIOS && !isStandalone && <>Safari can also remove website data after seven days without site interaction. Install the Home Screen app before importing cards; its storage is separate from Safari tabs, so export a backup before switching. </>}
-            Export backups regularly.{' '}
             <a href="https://github.com/stevenfarless/flashcards/blob/main/docs/ios-storage.md" target="_blank" rel="noreferrer">iPhone storage guide</a>.
           </span>
           <button aria-label="Dismiss" onClick={dismissStorage}>
