@@ -617,3 +617,89 @@ describe('leech tag after undo (SYNC_TEST_PLAN §6)', () => {
     expect(col.hasTag(base.noteId, 'leech')).toBe(true);
   });
 });
+
+describe('broader two-device delivery (SYNC_TEST_PLAN §4 local form)', () => {
+  async function answerThreeTimes(col: Collection, cardId: number) {
+    await col.answer(cardId, 3, 900);
+    await col.answer(cardId, 3, 900);
+    await col.answer(cardId, 3, 900);
+    return [...col.events.values()].filter((e) => e.kind === 'review');
+  }
+
+  it('a partial batch converges once the missing sequence arrives late', async () => {
+    const { col: colA, card: base, persistence: pA } = await makeCollection();
+    const events = await answerThreeTimes(colA, base.id);
+    expect(events.map((e) => e.deviceSequence)).toEqual([1, 2, 3]);
+    const finalA = colA.cards.get(base.id)!;
+
+    const deviceB = await loadDevice(cloneBaseRows(pA));
+    const colB = deviceB.col;
+    // Partial delivery: sequences 1 and 3, with 2 missing. The gap is
+    // tolerated (a provisional derived state), not an error.
+    expect(await colB.applyReviewEvents([events[0], events[2]])).toBe(2);
+    expect(colB.events.size).toBe(2);
+    expect(colB.revlog.size).toBe(2);
+    // The provisional state advanced past the base revision; its exact
+    // revision is not pinned (it counts local writes as well as events).
+    expect(colB.cards.get(base.id)!.rev).toBeGreaterThan(base.rev);
+    // The late fill converges to exactly the gap-free state.
+    expect(await colB.applyReviewEvents([events[1]])).toBe(1);
+    expect(colB.events.size).toBe(3);
+    expect(colB.revlog.size).toBe(3);
+    expectSameDerivedState(finalA, colB.cards.get(base.id)!);
+
+    // A device that received the batch gap-free agrees.
+    const deviceC = await loadDevice(cloneBaseRows(pA));
+    expect(await deviceC.col.applyReviewEvents(events)).toBe(3);
+    expectSameDerivedState(finalA, deviceC.col.cards.get(base.id)!);
+    expectSameDerivedState(deviceC.col.cards.get(base.id)!, colB.cards.get(base.id)!);
+  });
+
+  it('a restart mid-pull resumes and reaches the uninterrupted final state', async () => {
+    const { col: colA, card: base, persistence: pA } = await makeCollection();
+    const events = await answerThreeTimes(colA, base.id);
+    const finalA = colA.cards.get(base.id)!;
+
+    const deviceB = await loadDevice(cloneBaseRows(pA));
+    const colB = deviceB.col;
+    const pB = deviceB.persistence;
+    expect(await colB.applyReviewEvents([events[0]])).toBe(1);
+
+    // Restart between batches: the stored event survives the reload.
+    const reloaded = new Collection(pB);
+    reloaded.clock = () => NOW;
+    await reloaded.load();
+    expect(reloaded.events.size).toBe(1);
+    expect(await reloaded.applyReviewEvents([events[1], events[2]])).toBe(2);
+    expect(reloaded.events.size).toBe(3);
+    expect(reloaded.revlog.size).toBe(3);
+    expectSameDerivedState(finalA, reloaded.cards.get(base.id)!);
+
+    const deviceC = await loadDevice(cloneBaseRows(pA));
+    expect(await deviceC.col.applyReviewEvents(events)).toBe(3);
+    expectSameDerivedState(deviceC.col.cards.get(base.id)!, reloaded.cards.get(base.id)!);
+  });
+
+  it('a rescheduling filtered-deck review creates an event that replays home', async () => {
+    const { col: colA, deck: homeA, card: base, persistence: pA } = await makeCollection();
+    const deviceB = await loadDevice(cloneBaseRows(pA));
+    const colB = deviceB.col;
+
+    const filtered = colA.createFiltered('Cram', { search: '', limit: 10, order: 'added', reschedule: true });
+    const inFiltered = colA.cards.get(base.id)!;
+    expect(inFiltered.deckId).toBe(filtered.id);
+    expect(inFiltered.odid).toBe(homeA.id);
+
+    await colA.answer(base.id, 3, 900);
+    const after = colA.cards.get(base.id)!;
+    expect(after.deckId).toBe(homeA.id);
+    expect(after.odid).toBeUndefined();
+    const event = [...colA.events.values()].find((e) => e.kind === 'review')!;
+    expect(event.deckUid).toBe(homeA.uid);
+
+    expect(await colB.applyReviewEvents([event])).toBe(1);
+    const bCard = colB.cards.get(base.id)!;
+    expect(bCard.deckId).toBe(homeA.id);
+    expectSameDerivedState(after, bCard);
+  });
+});
