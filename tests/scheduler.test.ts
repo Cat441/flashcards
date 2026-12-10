@@ -4,6 +4,8 @@ import { DEFAULT_W, memoryFromSm2, nextMemoryState } from '../src/core/fsrs';
 import {
   DEFAULT_CONFIG,
   constrainedIvl,
+  constrainedFuzzBounds,
+  minimumReviewFuzzInterval,
   fsrsAllowShortTerm,
   fuzzRange,
   isLeech,
@@ -506,19 +508,24 @@ describe('fsrs short-term gate', () => {
 
 describe('fuzz', () => {
   it('matches Anki fuzz ranges', () => {
-    expect(fuzzRange(1, 0)).toEqual([1, 1]);
-    expect(fuzzRange(10, 0)).toEqual([8, 12]);
-    expect(fuzzRange(10, 9)).toEqual([10, 12]);
-    expect(fuzzRange(100, 0)).toEqual([93, 107]);
+    expect(fuzzRange(1)).toEqual([1, 1]);
+    expect(fuzzRange(10)).toEqual([8, 12]);
+    expect(fuzzRange(100)).toEqual([93, 107]);
   });
   it('stays within the window and bounds', () => {
     for (let r = 0; r < 1; r += 0.05) {
-      const v = constrainedIvl(100, 1, 36500, 0, true, r);
+      const v = constrainedIvl(100, 1, 36500, true, r);
       expect(v).toBeGreaterThanOrEqual(93);
       expect(v).toBeLessThanOrEqual(107);
     }
-    expect(constrainedIvl(100, 120, 36500, 0, true, 0)).toBe(120);
-    expect(constrainedIvl(100, 1, 95, 0, true, 0.99)).toBe(95);
+    expect(constrainedIvl(100, 120, 36500, true, 0)).toBe(120);
+    expect(constrainedIvl(100, 1, 95, true, 0.99)).toBe(95);
+  });
+  it('uses Anki constrained bounds and preserves the previous FSRS interval when required', () => {
+    expect(constrainedFuzzBounds(100, 1, 95)).toEqual([90, 95]);
+    expect(minimumReviewFuzzInterval(2.7269483, 4, 36500)).toBe(4);
+    expect(minimumReviewFuzzInterval(2.7269483, 5, 36500)).toBe(0);
+    expect(minimumReviewFuzzInterval(4.591988, 4, 36500)).toBe(5);
   });
   it('previews equal the actual outcome (deterministic seed)', () => {
     const card = reviewCard(40, 2.5);
