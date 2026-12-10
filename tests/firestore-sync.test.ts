@@ -224,9 +224,13 @@ async function makeSecondDevice(fake: FakeFirestoreBackend, first: Device): Prom
   return { col, client, deck, card, persistence };
 }
 
-/** Two rounds each way: A push+pull, B push+pull, A pull, B pull. */
+/**
+ * Three rounds each way. Two rounds converge plain reviews, but a note
+ * merge needs a third: the merge is computed on A's round-2 pull, pushed
+ * on A's round-3 push, and pulled by B on round 3.
+ */
 async function syncAll(...devices: Device[]) {
-  for (let round = 0; round < 2; round++) {
+  for (let round = 0; round < 3; round++) {
     for (const d of devices) await d.client.sync();
   }
   for (const d of devices) refresh(d);
