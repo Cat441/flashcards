@@ -237,7 +237,7 @@ export interface Revlog {
 
 /** Immutable review intent plus its local result cache and delivery state. */
 export interface ReviewEvent {
-  v: 1;
+  v: 1 | 2;
   eventId: string;
   kind: 'review' | 'manual';
   cardUid: string;
@@ -258,7 +258,9 @@ export interface ReviewEvent {
     fuzz: boolean;
     fuzzSeed: string;
     /** Memory reconstructed from prior history when the base card has no stored FSRS state. */
-    baseMemoryState: { stability: number; difficulty: number } | null;
+    baseMemoryState?: { stability: number; difficulty: number } | null;
+    /** Version-1 compatibility; converted to baseMemoryState during collection load. */
+    revlogs?: Revlog[];
   } | null;
   manual?:
     | { action: 'forget'; resetCounts: boolean; newPosition: number }
