@@ -30,7 +30,6 @@ export function App() {
   // it mounts (or is already showing the deck).
   const [tourNonce, setTourNonce] = useState(0);
   const consumeTour = useCallback(() => setTourNonce(0), []);
-  const [tourActive, setTourActive] = useState(false);
   const replayTutorial = () => {
     const deck = col.sortedDecks().find((d) => {
       const c = col.counts(d.id);
@@ -62,7 +61,7 @@ export function App() {
       screen = <DeckList />;
       break;
     case 'study':
-      screen = <Study key={a} deckId={Number(a)} tourNonce={tourNonce} onTourConsumed={consumeTour} onTourActiveChange={setTourActive} />;
+      screen = <Study key={a} deckId={Number(a)} tourNonce={tourNonce} onTourConsumed={consumeTour} />;
       break;
     case 'browse':
       screen = <Browse />;
@@ -121,10 +120,13 @@ export function App() {
     matchMedia('(display-mode: standalone)').matches ||
     (navigator as Navigator & { standalone?: boolean }).standalone === true;
   const showStorageWarning = storageStatus && (!storageStatus.persisted || (isIOS && !isStandalone));
-  // The banner sits above the fixed study screen and covers its navbar
-  // (Done, counts, undo), which the guided tour points at; it waits while
-  // the tour is running and returns when the tour ends.
-  const showBanner = showStorageWarning && !(head === 'study' && tourActive);
+  // The banner lives in normal flow on the Decks screen only. The study
+  // screen is `position: fixed; inset: 0`, so a banner rendered above it
+  // painted over its navbar (Done, counts, undo) until dismissed (#107);
+  // no fixed offset can track the banner's wrapped height, so the study
+  // screen simply never shows it. Decks is the entry screen, so the
+  // warning is still seen there.
+  const showBanner = showStorageWarning && (head ?? '') === '';
   const hideTabs = head === 'study' || head === 'add' || head === 'edit';
   return (
     <>

@@ -164,8 +164,9 @@ export function Study({ deckId, tourNonce = 0, onTourConsumed, onTourActiveChang
     onTourConsumed?.();
   }, [tourNonce, next.kind, tourStep, onTourConsumed]);
 
-  // Tell App when the tour is running, so it can hide the storage banner
-  // only while the tour points at the navbar.
+  // Report tour activity to the parent (App no longer subscribes: the
+  // storage banner only shows on the Decks screen, so there is nothing
+  // for it to hide while the tour points at the navbar).
   useEffect(() => {
     onTourActiveChange?.(tourStep !== null);
   }, [tourStep, onTourActiveChange]);
