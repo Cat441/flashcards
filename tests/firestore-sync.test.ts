@@ -135,10 +135,13 @@ class FakeFirestoreBackend implements FirestoreBackend {
     docs.sort((a, b) => (a.receivedAtMs ?? -1) - (b.receivedAtMs ?? -1) || a.id.localeCompare(b.id));
     if (q.startAfter) {
       const fromMs = (q.startAfter.receivedAtMs ?? 0) - q.lookbackMs;
+      // Mirrors the real backend: with a lookback the window restarts from
+      // its beginning (every id at fromMs); without one the cursor resumes
+      // exactly after its last doc.
       docs = docs.filter(
         (d) =>
           (d.receivedAtMs ?? -1) > fromMs ||
-          ((d.receivedAtMs ?? -1) === fromMs && d.id > q.startAfter!.id),
+          ((d.receivedAtMs ?? -1) === fromMs && (q.lookbackMs > 0 || d.id > q.startAfter!.id)),
       );
     }
     if (collection === 'events') docs = docs.filter((d) => !this.dropPullIds.has(d.id));

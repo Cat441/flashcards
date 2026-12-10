@@ -247,9 +247,13 @@ export class RealFirestoreBackend implements FirestoreBackend {
       // falls between the truncated value and the true value re-delivers
       // (dedup absorbs it) but is never skipped: startAfter compares the
       // (receivedAt, id) pair, and any later receivedAt sorts after the
-      // truncated boundary regardless of id.
+      // truncated boundary regardless of id. A lookback restarts from the
+      // window's beginning (id ''); without one the cursor resumes
+      // exactly after its last doc, so pages always advance even when
+      // 500+ docs share one lookback window.
+      const afterId = query.lookbackMs > 0 ? '' : query.startAfter.id;
       constraints.push(
-        startAfter(Timestamp.fromMillis(Math.max(0, query.startAfter.receivedAtMs - query.lookbackMs)), ''),
+        startAfter(Timestamp.fromMillis(Math.max(0, query.startAfter.receivedAtMs - query.lookbackMs)), afterId),
       );
     }
     constraints.push(limit(query.limit));

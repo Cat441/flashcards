@@ -516,12 +516,19 @@ export class FirestoreSyncClient implements SyncClientLike {
   ): Promise<FirestoreDocSnapshot[]> {
     const all: FirestoreDocSnapshot[] = [];
     let cursor = startCursor;
+    // The lookback overlap applies only to the first page: it re-delivers
+    // late docs near the resume point. Later pages resume exactly after
+    // the previous page's last doc — re-applying the lookback every page
+    // would re-deliver the same first page forever whenever 500+ docs
+    // share one lookback window.
+    let lookbackMs = PULL_LOOKBACK_MS;
     for (;;) {
       const page = await backend.queryCollection(name, {
         startAfter: cursor,
-        lookbackMs: PULL_LOOKBACK_MS,
+        lookbackMs,
         limit: PULL_PAGE_SIZE,
       });
+      lookbackMs = 0;
       if (!page.length) break;
       all.push(...page);
       await this.applyPage(name, page);
@@ -708,14 +715,18 @@ export class FirestoreSyncClient implements SyncClientLike {
     if (now - this.state.lastFullSweep < FULL_SWEEP_INTERVAL_MS) return;
     for (const name of SYNC_COLLECTIONS) {
       // Local cursor: the sweep is a re-read, so the persisted cursor
-      // must not move. Pages loop until short, exactly like a pull.
+      // must not move. Pages loop until short, exactly like a pull: the
+      // lookback applies only to the first page, later pages resume
+      // exactly after the previous page's last doc.
       let cursor = this.state.cursors[name];
+      let lookbackMs = FULL_SWEEP_INTERVAL_MS;
       for (;;) {
         const page = await backend.queryCollection(name, {
           startAfter: cursor,
-          lookbackMs: FULL_SWEEP_INTERVAL_MS,
+          lookbackMs,
           limit: PULL_PAGE_SIZE,
         });
+        lookbackMs = 0;
         if (!page.length) break;
         await this.applyPage(name, page);
         await this.col.flush();

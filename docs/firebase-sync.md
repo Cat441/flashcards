@@ -61,7 +61,10 @@ Document ids are deterministic: the event id / entity uid. Writes use
    transport and replay materialises the rows.
 4. **Pull** per collection in order (events, cards, notes, decks, configs,
    notetypes, tombstones, settings), 500-row pages ordered by
-   `(receivedAt, eventId)` with a 5-minute lookback overlap. Each
+   `(receivedAt, eventId)` with a 5-minute lookback overlap. The lookback
+   applies to the resume page only; later pages resume exactly after the
+   previous page's last doc, so a window holding 500+ docs cannot
+   re-deliver the same first page forever. Each
    collection's cursor is persisted only after its page is applied *and*
    flushed. Events replay through `applyReviewEvents` (Lamport order,
    deterministic re-derivation); a corrupt event is skipped alone and
