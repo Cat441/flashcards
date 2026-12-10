@@ -1,19 +1,59 @@
 # Flashcards
 
-An open-source spaced repetition app that runs entirely in the browser. It supports Anki package
-imports and familiar spaced-repetition workflows, including hierarchical decks, rating buttons,
-Anki search syntax and FSRS scheduling. It installs as a PWA on iOS, Android and desktop and works offline.
+A free, open-source spaced repetition app that runs entirely in the browser.
+It reads your Anki decks, schedules reviews with FSRS, and looks and feels
+like a modern app on your phone and your desktop. No account needed to start,
+no subscription, no ads.
 
 Live at **https://stevenfarless.github.io/flashcards/**.
 
-Anki is a trademark of Ankitects Pty Ltd. This is an independent project and is not affiliated with or endorsed by Ankitects.
+Anki is a trademark of Ankitects Pty Ltd. This is an independent project and
+is not affiliated with or endorsed by Ankitects.
 
-The app runs locally from static hosting: your collection lives in IndexedDB in your
-browser, and you import your own files. No card content ships with the app or the repository.
-Multi-user accounts and sync (Firebase Auth and Firestore) are planned; until then there is
-no sync between devices. Firebase Auth sign-in is available when the app is configured
-with a Firebase project (see docs/firebase-auth.md); each account keeps a separate
-collection on the device.
+## Screenshots
+
+| Decks | Study |
+|---|---|
+| ![Decks screen on a phone](docs/screenshots/decks-phone.png) | ![Study screen on a phone](docs/screenshots/study-phone.png) |
+
+| Browse | Stats |
+|---|---|
+| ![Browse screen on a phone](docs/screenshots/browse-phone.png) | ![Stats screen on a phone](docs/screenshots/stats-phone.png) |
+
+![Decks screen on desktop](docs/screenshots/decks-desktop.png)
+
+![Study screen on desktop](docs/screenshots/study-desktop.png)
+
+## What it is
+
+Anki's scheduling is the best there is, and its deck format is the standard
+everybody shares. The part that shows its age is everything around it: the
+phone experience is a desktop site squeezed into a narrow screen, and the
+iPhone app costs $25.
+
+This app keeps the parts that make Anki great and rebuilds the rest. Your
+`.apkg` files import as-is, with your scheduling state, review history, and
+media. Reviews run on FSRS-6, the same algorithm Anki uses by default, and
+SM-2 is there if you prefer the older one. Your cards live on your device in
+IndexedDB, and you can export a full backup any time. Nothing about your
+collection leaves your device unless you set up sync yourself.
+
+Around that core, the app is built to feel like it belongs on the device
+you're holding. Large titles and grouped lists on the phone, a real sidebar
+and deck grid on desktop, a study card you flip and swipe to grade, a custom
+Listen button for audio instead of a stock player, and a settings screen that
+stays out of your way. Dark mode follows your system.
+
+## Simple by default, advanced when you want it
+
+Out of the box the app is simple: one switch in Settings turns on Advanced
+mode, and everything else appears. The defaults come from what long-term
+Anki users actually settle on: FSRS on, 90% desired retention, 10 new cards
+a day, reviews uncapped, learning steps of 1 and 10 minutes.
+
+A short guided tour walks you through the first run, and the import screen
+links starter decks if you're starting from scratch, including a free
+1,000-card Spanish core deck and a 9,000-sentence follow-up.
 
 ## Features
 
@@ -36,9 +76,10 @@ collection on the device.
   minimum interval.
 
 **Studying**
-- Deck list with collapsible subdecks and new / learning / due counts.
-- Study screen: show answer, rating buttons, remaining counts with the current queue
-  underlined. Answer time is recorded per card, capped at 60 s.
+- Deck list with collapsible subdecks and labelled new / learning / due counts.
+- Study screen: a centred card you flip and swipe to grade, rating buttons with real
+  intervals, remaining counts, and a finished state that tells you when your next review is
+  due. Answer time is recorded per card, capped at 60 s.
 - Tap zones (left / center / right, separately for question and answer side) and swipe gestures
   (left / right / up / down). All are configurable.
 - Desktop keyboard shortcuts: space/enter, 1–4, `u` undo, `e` edit, `i` card info, `-` / `=`
@@ -81,7 +122,8 @@ streaks, hourly breakdown, answer buttons, true retention table. Each can be sco
 and a period.
 
 **Settings**: theme (system / light / dark), card font size, scheduler, button intervals,
-remaining count, fuzz, rollover hour, learn-ahead, gesture mapping.
+remaining count, fuzz, rollover hour, learn-ahead, gesture mapping, and a manual update
+checker that tells you plainly whether a new version is ready.
 
 ## Data storage and iPhone Safari
 
@@ -90,6 +132,15 @@ The collection is stored locally in IndexedDB, in a per-account database when si
 On iPhone, Safari's Intelligent Tracking Prevention can remove script-writable website data, including IndexedDB and service-worker data, after seven days of Safari use without interaction with the site. A Home Screen web app is exempt from that specific seven-day cleanup rule. Its storage is isolated from Safari's browser context, so install the app first and then use its Home Screen icon consistently.
 
 See [iOS Safari storage and backup guidance](docs/ios-storage.md) for the installation steps, storage behavior, and backup precautions.
+
+## Sync
+
+Device sync over Firestore is built and covered by tests, but it is not live
+yet: it needs a Firebase project for this app before any sync code runs in
+production. Until then the app is local-only and your data lives on your
+device. Firebase Auth sign-in is available when the app is configured with a
+Firebase project (see docs/firebase-auth.md); each account keeps a separate
+collection on the device. See docs/firebase-sync.md for the current state.
 
 ## Import and export
 
@@ -143,7 +194,7 @@ Pages; adjust it if you deploy under a different path.
 
 The app runs local-only from static hosting: when no backend serves the app, the `/api` calls
 fail gracefully, and study, import, and review history work entirely from IndexedDB. Sync
-between devices is not implemented yet; Firestore sync is planned. Firebase Auth sign-in is
+between devices is not live yet; see Sync above. Firebase Auth sign-in is
 available when the app is configured (docs/firebase-auth.md).
 
 The `worker/` directory still holds the upstream Cloudflare Worker (Access JWT check, D1
@@ -156,9 +207,9 @@ The roadmap lives on the [project board](https://github.com/users/stevenfarless/
 
 ## Not implemented
 
-- Sync between devices. There is no sync yet; Firestore sync is planned. Firebase Auth
-  sign-in (per-account collections on one device) is available when the app is configured.
-  Sync with AnkiWeb is also not implemented.
+- Sync between devices. The Firestore transport is built and tested, but no Firebase project
+  exists for this app yet, so sync does not run in production. Sync with AnkiWeb is also not
+  implemented.
 - Syncing media files. Images and audio from `.apkg` imports stay in the browser that imported them.
 - Exporting `.apkg` packages. Export is JSON or tab-separated text.
 - Image occlusion, type-in-the-answer comparison, TTS, LaTeX/MathJax rendering, and card
