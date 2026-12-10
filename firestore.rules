@@ -1,0 +1,157 @@
+rules_version = '2';
+
+/**
+ * Firestore security rules (issue #35, FIREBASE_SYNC_DESIGN.md §13).
+ *
+ * The access boundary for synced data. Client-side checks in the
+ * transport (create-only via the §3 pre-check, no overwrites) are not
+ * a boundary: any client can be bypassed, so the rules below are what
+ * actually keeps one user's documents away from every other user.
+ *
+ * Layout (issue #34): every document lives under users/{uid}/, in one
+ * of nine collections. Nothing else is readable or writable: there is
+ * no rule for meta/sync, devices, conflicts, or mediaMeta, because the
+ * transport writes none of them, and the catch-all at the bottom denies
+ * them explicitly.
+ *
+ * Rules tests: tests/firestore-rules.test.ts, run against the Firestore
+ * emulator (`npm run test:rules`, CI `rules` job). No live Firebase
+ * project is needed — or used — by the tests.
+ *
+ * Deploy (after the Firebase project exists): from the repo root,
+ *   firebase deploy --only firestore:rules
+ * (firestore.indexes.json ships alongside; deploy indexes with
+ *   firebase deploy --only firestore:indexes).
+ */
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isOwner(uid) {
+      return request.auth != null && request.auth.uid == uid;
+    }
+
+    // A review/manual event (design §1): append-only, deterministic id.
+    // The transport stamps receivedAt with serverTimestamp() on write;
+    // the rules do not validate it, so a doc written by the transport
+    // and a doc written by the rules tests (no receivedAt) are both
+    // accepted. v is 1, 2, or 3 (src/core/types.ts ReviewEvent).
+    // The §2.1 hash chain (baseHash/eventHash) was never implemented:
+    // ReviewEvent carries neither field and the transport writes
+    // neither, so the rules must not require them — requiring them
+    // would deny every real event create.
+    function isValidEvent(eventId) {
+      let d = request.resource.data;
+      return d.eventId == eventId
+        && d.v in [1, 2, 3]
+        && d.kind in ['review', 'manual']
+        && d.cardUid is string
+        && d.deviceId is string
+        && d.deviceSequence is int && d.deviceSequence >= 1
+        && d.lamport is int && d.lamport >= 1;
+    }
+
+    // A derived record doc (cards, notes, notetypes, decks, configs):
+    // doc id is the entity uid, v is the schema version.
+    function isValidRecord(docId) {
+      let d = request.resource.data;
+      return d.uid == docId && d.v is int && d.v >= 1;
+    }
+
+    // A tombstone (design §7): doc id is `{store}:{uid}`.
+    function isValidTombstone(docId) {
+      let d = request.resource.data;
+      return d.v == 1
+        && d.store in ['cards', 'notes', 'notetypes', 'decks', 'configs']
+        && d.uid is string
+        && docId == d.store + ':' + d.uid
+        && d.deletedAt is int
+        && d.deletedBy is string
+        && d.deletedByEventId is string;
+    }
+
+    match /users/{uid}/events/{eventId} {
+      allow read: if isOwner(uid);
+      allow create: if isOwner(uid) && isValidEvent(eventId);
+      // No update: events are append-only history. A retried push
+      // after a lost response is resolved by the §3 getAll pre-check,
+      // never by rewriting the doc.
+      // Owner delete IS allowed, for account deletion only
+      // (deleteAccountData deletes all nine collections): allowing it
+      // weakens append-only — an owner can delete their own history —
+      // but per-user isolation still holds, since the rule requires
+      // isOwner(uid) and no other user gains anything.
+      allow delete: if isOwner(uid);
+    }
+
+    match /users/{uid}/cards/{cardUid} {
+      allow read: if isOwner(uid);
+      allow create, update: if isOwner(uid) && isValidRecord(cardUid);
+      allow delete: if isOwner(uid);
+    }
+
+    match /users/{uid}/notes/{noteUid} {
+      allow read: if isOwner(uid);
+      allow create, update: if isOwner(uid) && isValidRecord(noteUid);
+      allow delete: if isOwner(uid);
+    }
+
+    match /users/{uid}/notetypes/{notetypeUid} {
+      allow read: if isOwner(uid);
+      allow create, update: if isOwner(uid) && isValidRecord(notetypeUid);
+      allow delete: if isOwner(uid);
+    }
+
+    match /users/{uid}/decks/{deckUid} {
+      allow read: if isOwner(uid);
+      allow create, update: if isOwner(uid) && isValidRecord(deckUid);
+      allow delete: if isOwner(uid);
+    }
+
+    match /users/{uid}/configs/{configUid} {
+      allow read: if isOwner(uid);
+      allow create, update: if isOwner(uid) && isValidRecord(configUid);
+      allow delete: if isOwner(uid);
+    }
+
+    match /users/{uid}/settings/{docId} {
+      allow read: if isOwner(uid);
+      allow create, update: if isOwner(uid) && docId == 'settings' && request.resource.data.v is int && request.resource.data.v >= 1;
+      // Owner delete allowed for account deletion only
+      // (deleteAccountData deletes all nine collections); sync itself
+      // never deletes the settings singleton.
+      allow delete: if isOwner(uid);
+    }
+
+    match /users/{uid}/tombstones/{docId} {
+      allow read: if isOwner(uid);
+      allow create: if isOwner(uid) && isValidTombstone(docId);
+      // Identical rewrites only (design §3.1): the transport stamps
+      // receivedAt with serverTimestamp() on every write, so a retried
+      // tombstone write differs from the stored doc in that one field
+      // and no other. A rewrite that changes anything else is denied.
+      allow update: if isOwner(uid)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['receivedAt'])
+        && request.resource.data.receivedAt is timestamp;
+      // Compaction after the 90-day retention (design §7).
+      allow delete: if isOwner(uid);
+    }
+
+    match /users/{uid}/counters/{day} {
+      allow read: if isOwner(uid);
+      allow create, update: if isOwner(uid)
+        && request.resource.data.v == 1
+        && request.resource.data.day == day
+        && request.resource.data.newDone is int && request.resource.data.newDone >= 0
+        && request.resource.data.revDone is int && request.resource.data.revDone >= 0;
+      // Counters are a cache over the event log. Owner delete allowed
+      // for account deletion only (deleteAccountData deletes all nine
+      // collections); sync itself never deletes a counter.
+      allow delete: if isOwner(uid);
+    }
+
+    // Everything else is denied: no rule above matches it.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

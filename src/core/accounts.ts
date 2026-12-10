@@ -49,6 +49,26 @@ export async function accountDbName(uid: string): Promise<string> {
   return `${ACCOUNT_DB_PREFIX}${(await sha256Hex(uid)).slice(0, 16)}`;
 }
 
+/**
+ * Deletes a named IndexedDB database (account deletion, issue #35 — the
+ * only operation that deletes an account's database; sign-out never
+ * does). Rejects when the database is still open in another tab or the
+ * delete itself fails. The caller closes its own connection first.
+ */
+export function deleteIndexedDatabase(dbName: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const idb = globalThis.indexedDB;
+    if (!idb) {
+      reject(new Error('IndexedDB is not available'));
+      return;
+    }
+    const req = idb.deleteDatabase(dbName);
+    req.onsuccess = () => resolve();
+    req.onerror = () => reject(req.error ?? new Error(`Could not delete database ${dbName}`));
+    req.onblocked = () => reject(new Error(`Database ${dbName} is open in another tab`));
+  });
+}
+
 /** True for a plausibly-shaped email address (format check only). */
 export function isValidEmail(email: string): boolean {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());

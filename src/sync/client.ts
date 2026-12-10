@@ -27,6 +27,12 @@ export interface SyncClientLike {
   onChange(fn: () => void): () => void;
   sync(): Promise<void>;
   stop(): void;
+  /**
+   * Deletes every document in the signed-in user's Firestore subtree
+   * and returns the count (issue #35). Only the Firestore client
+   * implements it; the Worker client has no per-user server data.
+   */
+  deleteAccountData?: () => Promise<number>;
 }
 
 export class SyncClient implements SyncClientLike {

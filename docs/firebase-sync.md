@@ -19,13 +19,19 @@ executable form of the test plan.
 > The real SDK backend (`RealFirestoreBackend` in
 > `src/sync/firestoreBackend.ts`) is untested against a live project: after
 > project creation, run the two-device scenario against real Firestore and
-> the rules tests from issue #35 before calling this done.
+> the rules tests from issue #35 before calling this done. The security
+> rules themselves (`firestore.rules`, issue #35) are tested against the
+> Firestore emulator in `tests/firestore-rules.test.ts` — that proves the
+> rules as written, not that they are deployed: deploying them is a
+> console-side step after project creation (see "Security rules" below),
+> and account deletion against real Firestore is likewise unverified
+> until then.
 
 ## Layout
 
 ```
 users/{uid}/
-  events/{eventId}        ReviewEvent / ManualEvent, append-only, never updated
+  events/{eventId}        ReviewEvent / ManualEvent, append-only in sync (never updated; the owner may delete their own docs as part of account deletion)
   cards/{cardUid}         Derived card cache (from the event log)
   notes/{noteUid}         Note doc (rev-ordered, per-field merge on pull)
   notetypes/{uid}         Notetype doc
@@ -104,6 +110,120 @@ the quota status, and probes hourly: on Spark the quota is shared across
 all users, so a quota-exhausted day is a service outage for everyone and
 local data simply waits.
 
+What the user sees on quota exhaustion (issue #35): an in-flow note below
+the deck list ("Sync is paused: the shared free quota is used up for
+today. Your reviews are saved on this device and will sync tomorrow."),
+plus the Sync row in Settings ("Sync paused — shared quota used up").
+The note follows the storage-note pattern: in flow, said once, never an
+overlay banner (#107). Reviews made during the outage are kept in the
+local outbox and sync after the hourly probe succeeds — delayed sync,
+never data loss (`tests/firestore-sync.test.ts`: reviews made during a
+quota outage land exactly once after the probe).
+
+## Security rules (issue #35)
+
+`firestore.rules` at the repo root is the access boundary for synced
+data. Client-side checks in the transport (create-only via the §3
+pre-check, no overwrites) are not a boundary — any client can be
+bypassed — so the rules are what keep one user's documents away from
+every other user:
+
+- Everything lives under `users/{uid}/`, and every rule requires
+  `request.auth.uid == uid`. Unauthenticated access is denied outright.
+- Events are append-only in sync: create with a valid wire shape
+  (`v` 1–3, `kind` review/manual, `eventId` equal to the doc id,
+  `cardUid`, `deviceId`, `deviceSequence` ≥ 1, `lamport` ≥ 1);
+  no update. The owner may delete their own event docs,
+  only as part of account deletion (see below): that weakens
+  append-only for the owner alone — an owner can delete their own
+  history — while per-user isolation still holds, since the rule
+  requires `request.auth.uid == uid` and no other user gains anything.
+  Sync itself never deletes an event.
+- Record docs (cards, notes, notetypes, decks, configs) are upserts
+  whose `uid` must equal the doc id and whose `v` is a schema version;
+  the owner may delete them (tombstoning deletes the doc).
+- `settings/settings` is the only settings doc. Sync never deletes it,
+  but the owner may delete it as part of account deletion.
+- Tombstones allow create and compaction deletes; an update is allowed
+  only when the sole differing field is `receivedAt`, which the
+  transport stamps with `serverTimestamp()` on every write — a retried
+  tombstone write is therefore an identical rewrite, and any other
+  rewrite is denied.
+- Counters accept absolute values (`day` equal to the doc id,
+  non-negative counts). Sync never deletes a counter, but the owner may
+  delete one as part of account deletion.
+- Nothing else is readable or writable: there is no rule for
+  `meta/sync`, `devices`, `conflicts`, or `mediaMeta`, because the
+  transport writes none of them, and the catch-all denies them.
+
+Tests: `tests/firestore-rules.test.ts` runs the rules against the
+Firestore emulator (`npm run test:rules`; CI `rules` job, Node 24 —
+the rules library needs it). Deploy after project creation, from the
+repo root: `firebase deploy --only firestore:rules` (indexes ship
+alongside: `firebase deploy --only firestore:indexes`). Until the
+rules are deployed, the transport relies on client-side checks only —
+do not treat that as an access boundary.
+
+## Account deletion (issue #35)
+
+Settings → Account → Delete account removes the account in three
+stages (`AccountSession.deleteAccount()`):
+
+1. Stop sync, then delete the user's Firestore subtree — all nine
+   collections, paged and deleted in batches
+   (`FirestoreSyncClient.deleteAccountData()`), repeating the sweep
+   until a pass finds nothing so a sync run already in flight cannot
+   leave resurrected docs behind. The rules allow the owner to delete
+   a doc in every one of the nine collections, so this stage can
+   complete against real Firestore; without that, the first non-empty
+   events/settings/counters batch would fail with permission-denied
+   and the account could never be deleted.
+2. Delete the Firebase Auth user. Firebase requires a recent sign-in
+   for this; an old session fails with a plain-language prompt to sign
+   in again first.
+3. Close and delete the account's local IndexedDB database
+   (`anki-web-{uid-hash}`), drop the account from the device's
+   known-accounts list, and show the sign-in screen.
+
+A failure in stage 1 or 2 aborts with the account signed in and its
+local data intact, and sync restarts so the user can retry. The one
+asymmetry: a stage-2 failure happens after the subtree is already
+gone, so the retry after re-signing-in finds an empty subtree and
+proceeds. A failure in stage 3 still ends signed-out (the account is
+gone remotely); the local database is orphaned but unreachable, keyed
+as it is by the deleted account's UID, and the error is reported.
+Deleting an account never touches the legacy local-only database or
+any other account's data. Deletion is a rare, user-initiated op: a
+5,000-card account costs on the order of 15,000 reads and 15,000
+deletes — nearly a day's delete quota.
+
+## Registration pause (issue #35)
+
+Admission control only, and the honest version of it: pausing new
+registrations caps the user count, but it is **not** full protection.
+If the existing users' combined usage exceeds the shared Spark quota,
+Firestore still shuts off for the rest of the day for everyone —
+including existing users. Nothing in the app can prevent that; there
+is no per-user quota in Firestore and no server to enforce one.
+
+Runbook for the owner (console-side; the app has no admin role):
+
+- Watch usage in the Firebase console (Firestore usage tab) daily
+  once the app is live. At roughly 80% of the daily write quota,
+  pause new registrations: in Authentication → Sign-in method, turn
+  off the Email/Password provider. That blocks new email sign-ups —
+  and email sign-ins too, since Firebase has no sign-up-only switch;
+  say so to users rather than pretending otherwise. Google sign-in
+  cannot be paused separately from Google sign-up either; disabling
+  the Google provider blocks both.
+- Re-enable the provider the next day once usage has reset, or sooner
+  if the spike was a one-off (e.g. several new-device initial syncs).
+- If the quota is exhausted despite the pause, there is nothing to do
+  but wait for the daily reset: the app degrades to local-only with
+  the hourly probe (see "Backoff and quota" above). The only lasting
+  remedies are fewer users, less syncing, or Blaze — and Blaze is
+  ruled out.
+
 ## Conflicts
 
 Note edits merge per field against the last pushed/pulled base
@@ -144,8 +264,23 @@ conflict recording, counter retry (no double count) and corrupted-counter
 repair, snapshot guard after 91 days offline, and the
 start/stop/start race in `startServerSync`.
 
-Not verified: anything against live Firestore (no project), security
-rules (issue #35), the Firestore SDK's `serverTimestamp` dispersion
-against the 5-minute lookback assumption, and real-device behaviour
-(iOS eviction, quota handling on a real phone). The two-device test
-against real Firestore is the acceptance gate for closing #34.
+Also verified: `tests/firestore-rules.test.ts` (Firestore emulator, CI
+`rules` job) proves user A cannot read or write user B's documents in
+any collection, events are append-only in sync (owner delete allowed
+only for account deletion, and proved for all nine collections by a
+dedicated test), tombstone rewrites are identical-only, and unused
+collections are denied;
+`tests/account-deletion.test.ts` proves subtree deletion (count and
+completeness), the staged `deleteAccount()` flow and its abort paths
+against a fake backend; `tests/firestore-sync.test.ts` proves reviews
+made during a quota outage are kept locally and land exactly once
+after the hourly probe; `tests/quota-banner.test.ts` proves the deck
+list shows the quota note only while sync is paused for quota.
+
+Not verified: anything against live Firestore (no project) — including
+deploying `firestore.rules`, deleting an account against real
+Firestore, and the two-device test against real Firestore, which is
+the acceptance gate for closing #34. Also not verified: the Firestore
+SDK's `serverTimestamp` dispersion against the 5-minute lookback
+assumption, and real-device behaviour (iOS eviction, quota handling
+on a real phone).

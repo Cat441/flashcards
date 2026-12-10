@@ -18,6 +18,12 @@
  *   Nothing is ever deleted by sign-in or sign-out.
  * - A sign-out whose flush fails aborts instead of discarding unflushed
  *   changes: the old collection stays current and the caller reports it.
+ * - Account deletion (deleteAccount, issue #35) is the only operation
+ *   that deletes an account's database or its Firestore subtree. It is
+ *   staged: subtree first, then the Auth user, then the local database.
+ *   A failure in the first two stages aborts with the account signed in
+ *   and its local data intact; a failure in the last stage still ends
+ *   signed-out, since the account is already gone remotely.
  *
  * The module-level `col` / `syncClient` bindings are live: UI code keeps
  * importing them from here (via src/ui/state.ts) and always sees the
@@ -26,7 +32,7 @@
  */
 import { Collection } from '../core/collection';
 import { IdbPersistence, MemoryPersistence, STORES, type Persistence, type StoreName } from '../core/db';
-import { LEGACY_DB_NAME, accountDbName } from '../core/accounts';
+import { LEGACY_DB_NAME, accountDbName, deleteIndexedDatabase } from '../core/accounts';
 import { deviceMeta, type DeviceMetaLike } from '../core/deviceMeta';
 import { createAuthProvider, friendlyAuthError, type AuthProvider, type AuthUser } from '../core/auth';
 import { SyncClient, httpTransport, type SyncClientLike } from '../sync/client';
@@ -48,6 +54,10 @@ export interface SessionDeps {
   deviceMetaStore?: DeviceMetaLike;
   /** Creates persistence for a named IndexedDB database (production: IdbPersistence). */
   createPersistence?: (dbName: string) => Persistence;
+  /** Creates the sync client for a session (test seam; production default is Firestore when configured, Worker otherwise). */
+  createSyncClient?: (col: Collection, user: AuthUser | null) => SyncClientLike;
+  /** Deletes a named IndexedDB database (test seam; production default deletes it for real). */
+  deletePersistence?: (dbName: string) => Promise<void>;
   /** Called whenever the current collection (and its sync client) changes. */
   onReplace?: (col: Collection, client: SyncClientLike) => void;
 }
@@ -77,6 +87,8 @@ export class AccountSession {
   private authProvider: AuthProvider | null;
   private meta: DeviceMetaLike;
   private createPersistence: (dbName: string) => Persistence;
+  private syncClientFactory?: (col: Collection, user: AuthUser | null) => SyncClientLike;
+  private deletePersistence: (dbName: string) => Promise<void>;
   private onReplace: SessionDeps['onReplace'];
   private current: SessionSnapshot;
   private syncClientInstance: SyncClientLike;
@@ -88,6 +100,8 @@ export class AccountSession {
     this.authProvider = deps.authProvider !== undefined ? deps.authProvider : createAuthProvider();
     this.meta = deps.deviceMetaStore ?? deviceMeta;
     this.createPersistence = deps.createPersistence ?? ((name) => new IdbPersistence(name));
+    this.syncClientFactory = deps.createSyncClient;
+    this.deletePersistence = deps.deletePersistence ?? deleteIndexedDatabase;
     this.onReplace = deps.onReplace;
     const placeholder = new Collection(new MemoryPersistence());
     this.current = { status: 'loading', user: null, col: placeholder, authError: null };
@@ -139,9 +153,10 @@ export class AccountSession {
     // local-only session keeps a client that never fires (startServerSync
     // returns early when neither path applies).
     this.syncClientInstance =
-      snapshot.user && isFirebaseConfigured()
+      this.syncClientFactory?.(snapshot.col, snapshot.user) ??
+      (snapshot.user && isFirebaseConfigured()
         ? new FirestoreSyncClient(snapshot.col, snapshot.user.uid)
-        : new SyncClient(snapshot.col, httpTransport);
+        : new SyncClient(snapshot.col, httpTransport));
     this.onReplace?.(snapshot.col, this.syncClientInstance);
     this.emit();
   }
@@ -220,6 +235,82 @@ export class AccountSession {
       const placeholder = await this.freshPlaceholder();
       this.replace({ status: 'signed-out', user: null, col: placeholder, authError: null });
     });
+  }
+
+  /**
+   * Permanently deletes the signed-in account (issue #35, FIREBASE_SYNC_DESIGN.md §12-13).
+   *
+   * Staged, in this order:
+   * 1. Stop sync, then delete the user's Firestore subtree (all nine
+   *    collections). A failure here aborts with the account untouched:
+   *    the Auth user still exists, the local database is intact, and
+   *    sync is restarted so the user can retry.
+   * 2. Delete the Firebase Auth user. A failure here (e.g. the session
+   *    is too old and Firebase demands a recent sign-in) also aborts
+   *    with local data intact — but the subtree is already gone, so a
+   *    retry after re-signing-in finds an empty subtree and proceeds.
+   * 3. Close and delete the account's local IndexedDB database, drop
+   *    the account from the device's known-accounts list, and show the
+   *    sign-in screen. A failure here still ends signed-out (the
+   *    account is gone remotely); the local database is orphaned but
+   *    unreachable, keyed as it is by the deleted account's UID, and
+   *    the error is reported so the user knows.
+   *
+   * Returns the number of Firestore documents deleted. Never deletes
+   * the legacy local-only database or any other account's data.
+   */
+  async deleteAccount(): Promise<{ deletedDocs: number }> {
+    const user = this.current.user;
+    if (this.current.status !== 'signed-in' || !user) {
+      throw new Error('No account is signed in');
+    }
+    const dbName = await accountDbName(user.uid);
+    let deletedDocs = 0;
+    // Phase 1 (remote): subtree, then Auth user. Any failure restores
+    // the sync client and leaves the account signed in.
+    try {
+      await this.runTransition(async () => {
+        this.syncClientInstance.stop();
+        const client = this.syncClientInstance;
+        if (client.kind === 'firestore' && client.deleteAccountData) {
+          deletedDocs = await client.deleteAccountData();
+        }
+        await this.requireProvider().deleteUser();
+      });
+    } catch (e) {
+      await this.runTransition(async () => {
+        if (this.current.status === 'signed-in') {
+          this.replace({ status: 'signed-in', user, col: this.current.col, authError: null });
+        }
+      });
+      throw e;
+    }
+    // Phase 2 (local): the account is gone remotely. End signed-out
+    // even if a local step fails, and report the failure.
+    let localError: unknown = null;
+    await this.runTransition(async () => {
+      try {
+        await this.teardownCurrent();
+      } catch (e) {
+        localError = e;
+      }
+      // Close regardless so our own connection cannot block the delete.
+      await this.current.col.close().catch(() => {});
+      try {
+        await this.deletePersistence(dbName);
+      } catch (e) {
+        if (!localError) localError = e;
+      }
+      try {
+        await this.meta.removeAccount(user.uid);
+      } catch (e) {
+        if (!localError) localError = e;
+      }
+      const placeholder = await this.freshPlaceholder();
+      this.replace({ status: 'signed-out', user: null, col: placeholder, authError: null });
+    });
+    if (localError) throw localError;
+    return { deletedDocs };
   }
 
   /** Opens the legacy local-only collection. */

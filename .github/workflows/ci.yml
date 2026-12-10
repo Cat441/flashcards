@@ -20,3 +20,25 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
+
+  # Firestore security-rules tests (issue #35). The rules are tested
+  # against the Firestore emulator, so no live Firebase project is
+  # needed. The emulator needs Java; firebase-tools is fetched on demand
+  # (pinned) rather than added to the install, so `npm ci` stays lean.
+  rules:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          # @firebase/rules-unit-testing v6 needs Node >= 24; the rest
+          # of the repo stays on 22 (see tests/firestore-rules.test.ts).
+          node-version: 24
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          # firebase-tools 15 needs Java 21+ (it recommends 25).
+          java-version: 25
+          distribution: temurin
+      - run: npm ci
+      - run: npx -y firebase-tools@15.39.0 emulators:exec --only firestore --project demo-rules-test "npm run test:rules"

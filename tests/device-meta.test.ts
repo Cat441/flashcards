@@ -15,6 +15,17 @@ describe('DeviceMetaStore', () => {
     await store.close();
   });
 
+  it('removes an account from the known list', async () => {
+    const store = new DeviceMetaStore(`flashcards-meta-test-${Date.now()}-${Math.random()}`);
+    await store.recordAccount('uid-1', 'one@example.com');
+    await store.recordAccount('uid-2', 'two@example.com');
+    await store.removeAccount('uid-1');
+    expect((await store.getKnownAccounts()).map((a) => a.uid)).toEqual(['uid-2']);
+    await store.removeAccount('uid-missing');
+    expect((await store.getKnownAccounts()).map((a) => a.uid)).toEqual(['uid-2']);
+    await store.close();
+  });
+
   it('tracks the legacy-migration marker', async () => {
     const store = new DeviceMetaStore(`flashcards-meta-test-${Date.now()}-${Math.random()}`);
     expect(await store.getLegacyMigratedTo()).toBeNull();

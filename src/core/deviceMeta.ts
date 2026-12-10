@@ -18,6 +18,8 @@ export interface KnownAccount {
 export interface DeviceMetaLike {
   getKnownAccounts(): Promise<KnownAccount[]>;
   recordAccount(uid: string, email: string | null): Promise<void>;
+  /** Removes an account from the known-accounts list (account deletion, issue #35). */
+  removeAccount(uid: string): Promise<void>;
   getLegacyMigratedTo(): Promise<string | null>;
   setLegacyMigratedTo(uid: string): Promise<void>;
 }
@@ -62,6 +64,11 @@ export class DeviceMetaStore implements DeviceMetaLike {
     const accounts = (await this.getKnownAccounts()).filter((a) => a.uid !== uid);
     accounts.unshift({ uid, email, lastSeen: Date.now() });
     await this.set('accounts', accounts.slice(0, 5));
+  }
+
+  async removeAccount(uid: string): Promise<void> {
+    const accounts = (await this.getKnownAccounts()).filter((a) => a.uid !== uid);
+    await this.set('accounts', accounts);
   }
 
   /** The account the pre-auth `anki-web` database was copied into, if any. */

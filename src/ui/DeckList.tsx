@@ -1,4 +1,5 @@
 import { col, navigate, useCol } from './state';
+import { useSyncStatus } from './sync';
 import { Icon, NavBar, prompt } from './components';
 import type { DeckNode } from '../core/collection';
 import { deckColor, deckProgress, dueOfCounts, goalPercent, studiedToday } from './deckUtil';
@@ -133,6 +134,7 @@ function DeckRows({ nodes, depth }: { nodes: DeckNode[]; depth: number }) {
 
 export function DeckList() {
   useCol();
+  const sync = useSyncStatus();
   const tree = col.deckTree();
   const empty = col.cards.size === 0;
   // Roots aggregate their subdecks, so summing roots counts every card
@@ -247,6 +249,19 @@ export function DeckList() {
           <Icon name="info" />
           <span>Your cards are stored on this device. Back up from Settings so a cleared browser can't take them.</span>
         </p>
+        {/* Quota note, same in-flow pattern: the transport stops syncing
+            on quota exhaustion (§13) and the Settings sync row shows the
+            state, but a user on the deck list would otherwise never see
+            it. Said once, here only. */}
+        {sync.state === 'quota' && (
+          <p class="storage-note">
+            <Icon name="info" />
+            <span>
+              Sync is paused: the shared free quota is used up for today. Your reviews are saved on this device and
+              will sync tomorrow.
+            </span>
+          </p>
+        )}
       </div>
     </div>
   );

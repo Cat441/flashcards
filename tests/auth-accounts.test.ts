@@ -21,6 +21,9 @@ class MemoryDeviceMeta implements DeviceMetaLike {
     this.accounts = this.accounts.filter((a) => a.uid !== uid);
     this.accounts.unshift({ uid, email, lastSeen: Date.now() });
   }
+  async removeAccount(uid: string) {
+    this.accounts = this.accounts.filter((a) => a.uid !== uid);
+  }
   async getLegacyMigratedTo() {
     return this.migratedTo;
   }
@@ -64,6 +67,11 @@ class FakeAuthProvider implements AuthProvider {
     throw new Error('Google sign-in is not available in tests');
   }
   async signOut() {
+    this.current = null;
+    this.emit();
+  }
+  async deleteUser() {
+    if (!this.current) throw new Error('No account is signed in');
     this.current = null;
     this.emit();
   }
