@@ -3,8 +3,12 @@ import { defineConfig } from 'vite';
 import preact from '@preact/preset-vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
+// GitHub Pages hosts this project under /flashcards/. Keep local development
+// and non-GitHub-Actions builds rooted at /.
+const isGitHubActions = Reflect.get(globalThis, 'process')?.env?.GITHUB_ACTIONS === 'true';
+
 export default defineConfig({
-  base: '/anki-flashcards-web/',
+  base: isGitHubActions ? '/flashcards/' : '/',
   plugins: [
     preact(),
     VitePWA({
