@@ -45,7 +45,7 @@ function remoteReview(base: Card, deckUid: string, conf: DeckConfig): ReviewEven
     scheduler: 'fsrs' as const,
     fuzz: false,
     fuzzSeed: base.uid,
-    revlogs: [],
+    baseMemoryState: base.stability !== undefined && base.difficulty !== undefined ? { stability: base.stability, difficulty: base.difficulty } : null,
   };
   const outcome = nextStates(foreign, sched, [])[1];
   const next = { ...outcome.card, rev: base.rev + 1 };
