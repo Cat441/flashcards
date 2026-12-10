@@ -35,6 +35,10 @@ service cloud.firestore {
     // the rules do not validate it, so a doc written by the transport
     // and a doc written by the rules tests (no receivedAt) are both
     // accepted. v is 1, 2, or 3 (src/core/types.ts ReviewEvent).
+    // The §2.1 hash chain (baseHash/eventHash) was never implemented:
+    // ReviewEvent carries neither field and the transport writes
+    // neither, so the rules must not require them — requiring them
+    // would deny every real event create.
     function isValidEvent(eventId) {
       let d = request.resource.data;
       return d.eventId == eventId
@@ -43,9 +47,7 @@ service cloud.firestore {
         && d.cardUid is string
         && d.deviceId is string
         && d.deviceSequence is int && d.deviceSequence >= 1
-        && d.lamport is int && d.lamport >= 1
-        && d.baseHash is string
-        && d.eventHash is string;
+        && d.lamport is int && d.lamport >= 1;
     }
 
     // A derived record doc (cards, notes, notetypes, decks, configs):
@@ -107,7 +109,7 @@ service cloud.firestore {
 
     match /users/{uid}/settings/{docId} {
       allow read: if isOwner(uid);
-      allow create, update: if isOwner(uid) && docId == 'settings' && request.resource.data.v is int;
+      allow create, update: if isOwner(uid) && docId == 'settings' && request.resource.data.v is int && request.resource.data.v >= 1;
       // The settings singleton is never deleted.
     }
 
@@ -119,7 +121,8 @@ service cloud.firestore {
       // tombstone write differs from the stored doc in that one field
       // and no other. A rewrite that changes anything else is denied.
       allow update: if isOwner(uid)
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['receivedAt']);
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['receivedAt'])
+        && request.resource.data.receivedAt is timestamp;
       // Compaction after the 90-day retention (design §7).
       allow delete: if isOwner(uid);
     }

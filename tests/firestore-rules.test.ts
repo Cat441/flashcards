@@ -19,6 +19,11 @@
  * events are append-only; tombstone rewrites are identical-only; and
  * collections the app does not use (meta, devices, conflicts,
  * mediaMeta) are denied outright.
+ *
+ * The event fixture is not hand-written: it is a real ReviewEvent run
+ * through eventToWire, the same function the transport pushes, so a
+ * future wire-shape drift fails here instead of passing against an
+ * invented payload.
  */
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -29,6 +34,7 @@ import type {
 import {
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
   getDocs,
@@ -37,6 +43,8 @@ import {
   updateDoc,
   type Firestore,
 } from 'firebase/firestore';
+import type { ReviewEvent } from '../src/core/types';
+import { eventToWire } from '../src/sync/firestoreTransport';
 
 const EMULATOR = process.env.FIRESTORE_EMULATOR_HOST;
 /** Skipped without an emulator (plain `npm test`); run under `npm run test:rules`. */
@@ -45,7 +53,8 @@ const maybeDescribe = EMULATOR ? describe : describe.skip;
 const ALICE = 'alice-uid';
 const BOB = 'bob-uid';
 
-function validEvent(eventId: string): Record<string, unknown> {
+/** A real review event, in exactly the form the transport pushes. */
+function makeReviewEvent(eventId: string): ReviewEvent {
   return {
     v: 1,
     eventId,
@@ -57,11 +66,23 @@ function validEvent(eventId: string): Record<string, unknown> {
     lamport: 1,
     occurredAt: 1000,
     baseRev: 0,
-    baseHash: 'aabbcc',
-    eventHash: 'ddeeff',
+    baseState: null,
     rating: 3,
     timeMs: 1200,
-  };
+    sched: null,
+    result: { card: null },
+    delivery: 'pending',
+  } as unknown as ReviewEvent;
+}
+
+/**
+ * The event fixture, derived from the transport's own wire shape
+ * (eventToWire strips only local delivery state). The §2.1 hash chain
+ * (baseHash/eventHash) was never implemented, so the wire payload
+ * carries neither field — and neither does this fixture.
+ */
+function validEvent(eventId: string): Record<string, unknown> {
+  return eventToWire(makeReviewEvent(eventId));
 }
 
 function validRecord(uid: string): Record<string, unknown> {
@@ -201,13 +222,14 @@ maybeDescribe('Firestore security rules (emulator)', () => {
     const alice = db(ALICE);
     // eventId must equal the doc id.
     await assertFails(setDoc(doc(alice, 'users/alice-uid/events/event-1'), validEvent('event-2')));
-    // Missing Lamport clock / hash chain.
+    // Missing Lamport clock.
     const noLamport = validEvent('event-1');
     delete noLamport.lamport;
     await assertFails(setDoc(doc(alice, 'users/alice-uid/events/event-1'), noLamport));
-    const noHash = validEvent('event-1');
-    delete noHash.baseHash;
-    await assertFails(setDoc(doc(alice, 'users/alice-uid/events/event-1'), noHash));
+    // Missing card uid.
+    const noCard = validEvent('event-1');
+    delete noCard.cardUid;
+    await assertFails(setDoc(doc(alice, 'users/alice-uid/events/event-1'), noCard));
     // Unknown schema version and unknown kind.
     await assertFails(setDoc(doc(alice, 'users/alice-uid/events/event-1'), { ...validEvent('event-1'), v: 99 }));
     await assertFails(
@@ -224,6 +246,21 @@ maybeDescribe('Firestore security rules (emulator)', () => {
     await assertSucceeds(setDoc(doc(alice, `users/${ALICE}/settings/settings`), { v: 1 }));
     await assertFails(setDoc(doc(alice, `users/${ALICE}/settings/other`), { v: 1 }));
     await assertFails(deleteDoc(doc(alice, `users/${ALICE}/settings/settings`)));
+    // The schema version has a lower bound, like every other record.
+    await assertFails(setDoc(doc(alice, `users/${ALICE}/settings/settings`), { v: 0 }));
+  });
+
+  it('the event fixture is the transport wire shape', () => {
+    const wire = validEvent('event-1');
+    // eventToWire strips only local delivery state.
+    expect(wire.delivery).toBeUndefined();
+    expect(wire.eventId).toBe('event-1');
+    // The §2.1 hash chain was never implemented: no hash fields exist
+    // on the wire, so the rules must not (and do not) require them.
+    expect(wire.baseHash).toBeUndefined();
+    expect(wire.eventHash).toBeUndefined();
+    // ...and the fixture really is the transport output, not a copy.
+    expect(wire).toEqual(eventToWire(makeReviewEvent('event-1')));
   });
 
   it('tombstones allow identical rewrites only, plus compaction deletes', async () => {
@@ -237,6 +274,10 @@ maybeDescribe('Firestore security rules (emulator)', () => {
     // A rewrite that changes anything else is denied.
     await assertFails(setDoc(ref, { ...validTombstone('cards', 'card-1'), deletedAt: 2000 }));
     await assertFails(updateDoc(ref, { deletedAt: 2000 }));
+    // receivedAt may only be re-stamped as a timestamp: deleting it or
+    // setting an arbitrary value is denied.
+    await assertFails(updateDoc(ref, { receivedAt: 1234 }));
+    await assertFails(updateDoc(ref, { receivedAt: deleteField() }));
     // A tombstone whose id does not match its store:uid is denied.
     await assertFails(setDoc(doc(alice, `users/${ALICE}/tombstones/cards:other`), validTombstone('cards', 'card-1')));
     // Compaction delete is allowed.

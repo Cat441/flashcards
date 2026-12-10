@@ -38,6 +38,8 @@ type StoredDoc = { data: Record<string, unknown>; receivedAtMs: number };
 class MapBackend implements FirestoreBackend {
   private docs = new Map<string, Map<string, StoredDoc>>();
   failDeletesWith: Error | null = null;
+  /** When true, deleteDocs silently deletes nothing (docs keep reappearing). */
+  ignoreDeletes = false;
   private seq = 0;
 
   private coll(name: string): Map<string, StoredDoc> {
@@ -83,6 +85,7 @@ class MapBackend implements FirestoreBackend {
 
   async deleteDocs(collection: string, ids: string[]): Promise<void> {
     if (this.failDeletesWith) throw this.failDeletesWith;
+    if (this.ignoreDeletes) return;
     const map = this.coll(collection);
     for (const id of ids) map.delete(id);
   }
@@ -185,6 +188,22 @@ describe('FirestoreSyncClient.deleteAccountData', () => {
     const backend = new MapBackend();
     const a = await makeDevice(backend);
     await expect(a.client.deleteAccountData()).rejects.toThrow(/stop/i);
+  });
+
+  it('throws when documents remain after the final pass', async () => {
+    const backend = new MapBackend();
+    const a = await makeDevice(backend);
+    await answer(a, 3);
+    await a.client.sync();
+    const before = backend.docCount();
+    expect(before).toBeGreaterThan(0);
+    // Deletes silently do nothing, so every pass still finds docs.
+    backend.ignoreDeletes = true;
+    a.client.stop();
+    await expect(a.client.deleteAccountData()).rejects.toThrow(/remain/i);
+    // Nothing was deleted, and the Auth user must not have been touched:
+    // the caller aborts on this throw, so no docs are orphaned.
+    expect(backend.docCount()).toBe(before);
   });
 
   it('a failed delete aborts with nothing deleted locally', async () => {

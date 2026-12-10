@@ -204,9 +204,11 @@ export class FirestoreSyncClient implements SyncClientLike {
    * nothing — so a sync run already in flight when deletion starts
    * cannot leave resurrected docs behind. Must be called after stop():
    * a running client could re-push into the subtree being deleted.
-   * Throws on any backend failure; the caller
-   * (AccountSession.deleteAccount) aborts without touching the Auth
-   * user or the local database, so a failed deletion is retryable.
+   * Throws on any backend failure, and also if documents remain after
+   * the final pass: the caller (AccountSession.deleteAccount) aborts
+   * without touching the Auth user or the local database, so a failed
+   * deletion is retryable — and no orphaned server docs are left
+   * behind under a deleted uid.
    *
    * This is a rare, user-initiated op: a 5,000-card account costs on
    * the order of 15,000 reads and 15,000 deletes — nearly a day's
@@ -217,8 +219,9 @@ export class FirestoreSyncClient implements SyncClientLike {
     const backend = await this.resolveBackend();
     const collections: (SyncCollectionName | 'counters')[] = [...SYNC_COLLECTIONS, 'counters'];
     let total = 0;
+    let deletedThisPass = 0;
     for (let pass = 0; pass < 3; pass++) {
-      let deletedThisPass = 0;
+      deletedThisPass = 0;
       for (const name of collections) {
         const ids = await this.listCollectionDocIds(backend, name);
         for (let i = 0; i < ids.length; i += DELETE_BATCH_SIZE) {
@@ -228,6 +231,11 @@ export class FirestoreSyncClient implements SyncClientLike {
       }
       total += deletedThisPass;
       if (deletedThisPass === 0) break;
+    }
+    if (deletedThisPass > 0) {
+      throw new Error(
+        `Account data deletion incomplete: ${deletedThisPass} document(s) remain after 3 deletion passes; refusing to delete the Auth user while server documents would be orphaned`,
+      );
     }
     return total;
   }
