@@ -25,6 +25,7 @@ export interface ReplayResult {
   /** One row per unique event, in deterministic replay order. */
   revlogs: Revlog[];
   eventIds: string[];
+  leechEventIds: string[];
 }
 
 export class ReplayBaseConflictError extends Error {
@@ -96,7 +97,7 @@ function manualResult(card: Card, event: ReviewEvent): Card {
   }
 }
 
-function recomputeReview(card: Card, event: ReviewEvent): { card: Card; revlog: Revlog } {
+function recomputeReview(card: Card, event: ReviewEvent): { card: Card; revlog: Revlog; leech: boolean } {
   const sched = event.sched;
   if (!sched || event.rating < 1 || event.rating > 4) {
     throw new Error(`Review event ${event.eventId} has invalid scheduler inputs.`);
@@ -143,7 +144,7 @@ function recomputeReview(card: Card, event: ReviewEvent): { card: Card; revlog: 
     stability: next.stability,
     difficulty: next.difficulty,
   };
-  return { card: next, revlog };
+  return { card: next, revlog, leech: outcome.leech };
 }
 
 /**
@@ -171,7 +172,7 @@ export function replayReviewEvents(
     if (!prior) unique.set(event.eventId, event);
   }
   const events = orderByDeviceStream([...unique.values()]);
-  if (!events.length) return { card: localCard, revlogs: [], eventIds: [] };
+  if (!events.length) return { card: localCard, revlogs: [], eventIds: [], leechEventIds: [] };
 
   const minBaseRev = Math.min(...events.map((event) => event.baseRev));
   const baseCandidates = events
@@ -184,16 +185,19 @@ export function replayReviewEvents(
   let card = applySnapshot(localCard, baseline, deckIdFor(baseCandidates[0]));
   card.rev = minBaseRev;
   const revlogs: Revlog[] = [];
+  const leechEventIds: string[] = [];
 
   for (const event of events) {
     const previous = card;
     const baseMatches = event.baseRev === previous.rev && sameSchedulingState(previous, event.baseState);
     let next: Card;
     let revlog: Revlog | undefined;
+    let leech = false;
 
     if (baseMatches) {
       next = applySnapshot(previous, event.result.card, deckIdFor(event));
       revlog = event.result.revlog ? { ...event.result.revlog } : undefined;
+      leech = event.result.leech ?? false;
     } else if (event.kind === 'review') {
       const recomputed = recomputeReview(previous, event);
       next = recomputed.card;
@@ -201,6 +205,7 @@ export function replayReviewEvents(
       delete next.odid;
       delete next.odue;
       revlog = recomputed.revlog;
+      leech = recomputed.leech;
     } else {
       next = manualResult(previous, event);
       next.deckId = deckIdFor(event);
@@ -213,6 +218,7 @@ export function replayReviewEvents(
     // Preserve those gaps while ensuring concurrent events still advance once.
     next.rev = Math.max(previous.rev + 1, event.baseRev + 1);
     next.mod = event.occurredAt;
+    if (leech) leechEventIds.push(event.eventId);
     if (revlog) {
       revlog.id = event.result.revlog!.id;
       revlog.cardId = localCard.id;
@@ -226,5 +232,5 @@ export function replayReviewEvents(
     card = next;
   }
 
-  return { card, revlogs, eventIds: events.map((event) => event.eventId) };
+  return { card, revlogs, eventIds: events.map((event) => event.eventId), leechEventIds };
 }
