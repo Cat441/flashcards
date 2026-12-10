@@ -909,7 +909,17 @@ export class Collection {
     this.transact(
       'Unbury',
       () => {
-        for (const c of toUnbury) this.put('cards', { ...c, buried: 0, buriedDay: undefined });
+        for (const c of toUnbury) {
+          const baseState = CLONE(c);
+          const now = this.clock();
+          this.put('cards', { ...c, buried: 0, buriedDay: undefined, mod: now });
+          this.recordManualEvent(
+            baseState,
+            this.cards.get(c.id)!,
+            { action: 'patch', patch: { buried: 0, buriedDay: undefined } },
+            now,
+          );
+        }
       },
       { undoable: false },
     );
