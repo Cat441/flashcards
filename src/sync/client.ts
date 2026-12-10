@@ -10,13 +10,27 @@ export type Transport = (req: SyncRequest) => Promise<SyncResponse>;
 export class AuthRequiredError extends Error {}
 
 export interface SyncStatus {
-  state: 'disabled' | 'idle' | 'syncing' | 'offline' | 'auth' | 'error';
+  state: 'disabled' | 'idle' | 'syncing' | 'offline' | 'auth' | 'error' | 'quota';
   message?: string;
   lastSync?: number;
   email?: string;
 }
 
-export class SyncClient {
+/**
+ * The surface the UI and session depend on. Both the Worker sync client
+ * (kind 'worker') and the Firestore sync client (kind 'firestore', issue
+ * #34) implement it; the session picks one per account.
+ */
+export interface SyncClientLike {
+  readonly kind: 'worker' | 'firestore';
+  status: SyncStatus;
+  onChange(fn: () => void): () => void;
+  sync(): Promise<void>;
+  stop(): void;
+}
+
+export class SyncClient implements SyncClientLike {
+  readonly kind = 'worker' as const;
   status: SyncStatus = { state: 'disabled' };
   private running: Promise<void> | null = null;
   private again = false;

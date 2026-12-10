@@ -12,8 +12,16 @@ import {
   RevlogType,
   SCHEMA_VERSION,
   type Settings,
+  type SyncConflict,
   newUuid,
 } from './types';
+import { mergeNoteFields, type NoteMergeBase } from './noteMerge';
+import {
+  defaultFirestoreSyncState,
+  loadFirestoreSyncState,
+  loadSyncConflicts,
+  type FirestoreSyncState,
+} from '../sync/firestoreState';
 import { STORES, type Persistence, type StoreName } from './db';
 import { dayOf, dayStart } from './time';
 import { DEFAULT_CONFIG, nextStates, SCHED_VERSIONS, type Outcome, type SchedContext, elapsedDays, currentMemory } from './scheduler';
@@ -22,7 +30,7 @@ import { cardOrdinals } from './template';
 import { compileSearch, type SearchEnv } from './search';
 import { difficultyShifted, normalizeWeights, retrievability } from './fsrs';
 import { ReplayBaseConflictError, compensatedEventIds, replayReviewEvents, type ReplayResult } from './replay';
-import { orderByDeviceStream } from './event-order';
+import { orderByDeviceStream, orderByLamport } from './event-order';
 
 export const DEFAULT_DECK_ID = 1;
 export const DEFAULT_CONFIG_ID = 1;
@@ -138,6 +146,20 @@ export class Collection {
   /** Local changes not yet pushed to the sync server: `${store}:${id}` -> change time. */
   syncJournal = new Map<string, number>();
   syncState: { clientId: string; cursor: number } = { clientId: '', cursor: 0 };
+  /**
+   * Firestore sync state (issue #34, design §9): per-collection pull
+   * cursors, the per-device completeness vector, tombstones, note merge
+   * bases, and quarantined ops. Persisted in meta `firestoreSyncState`.
+   */
+  firestoreSyncState: FirestoreSyncState = defaultFirestoreSyncState();
+  /** Open same-field conflicts recorded by the Firestore pull (§11). */
+  syncConflicts: SyncConflict[] = [];
+  /**
+   * Uids of locally deleted rows (`${store}:${numericId}` -> uid), stashed
+   * at deletion time so the sync engine can address the server doc and its
+   * tombstone after the row is gone. Persisted in meta `deletedUids`.
+   */
+  private deletedUids = new Map<string, string>();
   /** Card UIDs whose replay is frozen by an event with an unsupported scheduler version (local-only, re-derived whenever the card's events replay). */
   schedVersionBlockedCards = new Set<string>();
   /** Local-only key/value data (not synced), e.g. the loaded content version. */
@@ -181,6 +203,10 @@ export class Collection {
     this.syncJournal = new Map(journal ?? []);
     const st = meta.find((m) => m.key === 'syncState')?.value as Collection['syncState'] | undefined;
     this.syncState = st?.clientId ? st : { clientId: randomGuid().replace(/[^a-zA-Z0-9]/g, 'x'), cursor: 0 };
+    this.firestoreSyncState = loadFirestoreSyncState(meta.find((m) => m.key === 'firestoreSyncState')?.value);
+    this.syncConflicts = loadSyncConflicts(meta.find((m) => m.key === 'syncConflicts')?.value);
+    const deleted = meta.find((m) => m.key === 'deletedUids')?.value as [string, string][] | undefined;
+    this.deletedUids = new Map(deleted ?? []);
     const dev = meta.find((m) => m.key === 'device')?.value as { deviceId?: string } | undefined;
     this.deviceId = dev?.deviceId ?? newUuid();
     // Existing deviceSequence values were also consumed by preview-only reviews,
@@ -500,6 +526,13 @@ export class Collection {
     const map = this.mapFor(store);
     const prev = map.get(id);
     if (prev === undefined) return;
+    if (!this.applyingRemote) {
+      const uid = (prev as { uid?: string }).uid;
+      if (typeof uid === 'string' && uid) {
+        this.deletedUids.set(`${store}:${id}`, uid);
+        this.queuePut('meta', 'deletedUids', { key: 'deletedUids', value: [...this.deletedUids] });
+      }
+    }
     map.delete(id);
     if (store === 'cards') this.onCardChanged(prev as Card, undefined);
     if (store === 'revlog') this.onRevlogChanged(prev as Revlog, undefined);
@@ -819,6 +852,288 @@ export class Collection {
     this.scheduleFlush();
   }
 
+  // ---------- Firestore sync (issue #34) ----------
+
+  saveFirestoreSyncState(state: FirestoreSyncState) {
+    this.firestoreSyncState = state;
+    this.queuePut('meta', 'firestoreSyncState', { key: 'firestoreSyncState', value: state });
+  }
+
+  getSyncConflicts(): SyncConflict[] {
+    return [...this.syncConflicts];
+  }
+
+  recordSyncConflict(conflict: SyncConflict) {
+    this.syncConflicts = [...this.syncConflicts.filter((c) => c.id !== conflict.id), conflict];
+    this.queuePut('meta', 'syncConflicts', { key: 'syncConflicts', value: this.syncConflicts });
+    this.scheduleFlush();
+  }
+
+  /** The uid stashed when a row was deleted, consumed by the tombstone push. */
+  takeDeletedUid(store: string, id: string | number): string | undefined {
+    const key = `${store}:${id}`;
+    const uid = this.deletedUids.get(key);
+    if (uid !== undefined) {
+      this.deletedUids.delete(key);
+      this.queuePut('meta', 'deletedUids', { key: 'deletedUids', value: [...this.deletedUids] });
+    }
+    return uid;
+  }
+
+  dropDeletedUid(store: string, id: string | number) {
+    const key = `${store}:${id}`;
+    if (this.deletedUids.delete(key)) {
+      this.queuePut('meta', 'deletedUids', { key: 'deletedUids', value: [...this.deletedUids] });
+    }
+  }
+
+  /** Drops a journal entry without applying anything (tombstone / snapshot guard). */
+  dropJournalEntry(store: string, id: string | number) {
+    if (this.syncJournal.delete(`${store}:${id}`)) this.journalDirty = true;
+  }
+
+  /** True when anything is waiting to be pushed: journal entries or pending events. */
+  hasPendingSync(): boolean {
+    return this.pendingSyncCount() > 0;
+  }
+
+  /** Journal entries plus pending review events (the Firestore outbox). */
+  pendingSyncCount(): number {
+    let pending = this.syncJournal.size;
+    for (const event of this.events.values()) if (event.delivery === 'pending') pending++;
+    return pending;
+  }
+
+  /** Pending review events, oldest first by per-device sequence (§10). */
+  pendingEvents(limit: number): ReviewEvent[] {
+    return [...this.events.values()]
+      .filter((event) => event.delivery === 'pending')
+      .sort(
+        (a, b) =>
+          a.deviceSequence - b.deviceSequence ||
+          a.lamport - b.lamport ||
+          a.eventId.localeCompare(b.eventId),
+      )
+      .slice(0, limit);
+  }
+
+  /**
+   * Marks events acked by the server (§4). Only acked events leave the
+   * outbox; the caller passes exactly the acked ids, never the sent list.
+   * A revlog row carried by an acked event is no longer pushed separately:
+   * its journal entry is dropped here, since the event is the revlog
+   * transport and the row will arrive on other devices through replay.
+   */
+  markEventsAcked(eventIds: string[]) {
+    for (const eventId of eventIds) {
+      const event = this.events.get(eventId);
+      if (!event || event.delivery === 'acked') continue;
+      this.putEvent({ ...event, delivery: 'acked' });
+      const revlogId = event.result.revlog?.id;
+      if (revlogId !== undefined) {
+        if (this.syncJournal.delete(`revlog:${revlogId}`)) this.journalDirty = true;
+      }
+      this.dropJournalEntry('events', eventId);
+    }
+    this.scheduleFlush();
+  }
+
+  /** Lets the sync engine bracket a pull page as a remote apply (no journaling). */
+  beginRemoteApply() {
+    this.applyingRemote = true;
+  }
+
+  endRemoteApply() {
+    this.applyingRemote = false;
+  }
+
+  /**
+   * Applies one pulled Firestore record doc (design §11-lite for v1).
+   * Ordering is by (rev, updatedBy), never by wall clock: a doc is applied
+   * when no local row exists, when its rev is newer, or on an equal rev
+   * when its writer sorts after this device. A local row with an unpushed
+   * journal entry is never overwritten — the local edit wins until pushed.
+   * Cards are special: the event log is authoritative for live cards, so a
+   * card doc only materialises a missing row (fresh device) and is skipped
+   * when the row exists or a delete event is in the log. Deck docs never
+   * carry `today`: counters are derived from the event log locally (§13.1).
+   * Returns true when the doc changed local state.
+   */
+  applyFirestoreRecord(store: string, data: Record<string, unknown>): boolean {
+    if (!['cards', 'notes', 'notetypes', 'decks', 'configs'].includes(store)) return false;
+    const uid = data.uid as string | undefined;
+    if (typeof uid !== 'string' || !uid) return false;
+    if (store === 'cards') {
+      const local = [...this.cards.values()].find((c) => c.uid === uid);
+      if (local) return false;
+      if ([...this.events.values()].some((e) => e.cardUid === uid && e.manual?.action === 'delete')) return false;
+      const card = data as unknown as Card;
+      if (typeof card.id !== 'number') return false;
+      this.put('cards', structuredClone(card));
+      return true;
+    }
+    const map = this.mapFor(store as StoreName);
+    const local = [...map.values()].find((r) => (r as { uid?: string }).uid === uid) as
+      | { id: number; rev: number; uid: string }
+      | undefined;
+    if (local && this.syncJournal.has(`${store}:${local.id}`)) return false;
+    const incomingRev = typeof data.rev === 'number' ? data.rev : 0;
+    if (local) {
+      const incomingBy = typeof data.updatedBy === 'string' ? data.updatedBy : '';
+      if (incomingRev < local.rev) return false;
+      if (incomingRev === local.rev && incomingBy <= this.deviceId) return false;
+    }
+    const row = structuredClone(data) as unknown as { id: number };
+    if (typeof row.id !== 'number') return false;
+    if (store === 'decks' && local) {
+      (row as unknown as Deck).today = (local as unknown as Deck).today;
+    }
+    this.put(store as StoreName, row);
+    return true;
+  }
+
+  /**
+   * Applies one pulled note doc with the per-field merge (§11). When the
+   * note has no unpushed local edit and the remote revision is strictly
+   * newer, the remote note applies wholesale (the merge against a base
+   * equal to local would produce the same result). Otherwise the fields
+   * merge against the base; same-field conflicts are recorded with both
+   * values and the local value is kept. A merged note that takes remote
+   * values is journaled only when the server does not already hold it
+   * (see below). Returns whether local state changed and whether the apply
+   * was wholesale: only a wholesale apply advances the merge base (the
+   * last version both sides have seen); a merge keeps the old base until
+   * its push is acked (see FirestoreSyncState.noteBasesPendingAdvance).
+   */
+  applyNoteDoc(
+    remote: Note,
+    base: NoteMergeBase | null,
+  ): { applied: boolean; note: Note; conflicts: SyncConflict[]; wholesale: boolean } {
+    const local = [...this.notes.values()].find((n) => n.uid === remote.uid);
+    if (!local) {
+      this.put('notes', structuredClone(remote));
+      return { applied: true, note: remote, conflicts: [], wholesale: true };
+    }
+    const hadPending = this.syncJournal.has(`notes:${local.id}`);
+    if (!hadPending && remote.rev > local.rev) {
+      this.put('notes', structuredClone(remote));
+      return { applied: true, note: remote, conflicts: [], wholesale: true };
+    }
+    if (!hadPending && remote.rev < local.rev) return { applied: false, note: local, conflicts: [], wholesale: false };
+    const remoteDevice = (remote as unknown as { updatedBy?: string }).updatedBy ?? '';
+    const merged = mergeNoteFields(local, remote, base, {
+      localDevice: this.deviceId,
+      remoteDevice,
+      now: this.clock(),
+    });
+    for (const conflict of merged.conflicts) {
+      this.recordSyncConflict(conflict);
+    }
+    const changed =
+      JSON.stringify({ fields: merged.note.fields, tags: merged.note.tags }) !==
+      JSON.stringify({ fields: local.fields, tags: local.tags });
+    if (!changed) return { applied: false, note: local, conflicts: merged.conflicts, wholesale: false };
+    // The merged note is journaled (pushed) exactly when the server does
+    // not already hold it: a merge that only takes remote values equals the
+    // remote doc, so there is nothing to push; a merge that keeps any local
+    // value is new state the other device has never seen. Without this, a
+    // disjoint merge (A edits field 0, B edits field 1, B's push overwrites
+    // the server doc) would converge locally on A and never reach B.
+    const differsFromRemote =
+      JSON.stringify({ fields: merged.note.fields, tags: merged.note.tags }) !==
+      JSON.stringify({ fields: remote.fields, tags: remote.tags });
+    if (differsFromRemote) {
+      const wasApplying = this.applyingRemote;
+      this.applyingRemote = false;
+      try {
+        this.put('notes', merged.note);
+      } finally {
+        this.applyingRemote = wasApplying;
+      }
+    } else {
+      this.put('notes', merged.note);
+    }
+    return { applied: true, note: merged.note, conflicts: merged.conflicts, wholesale: false };
+  }
+
+  /**
+   * Applies a pulled tombstone (§7): the entity leaves the live set
+   * locally and its journal entry is dropped, so a stale local copy is
+   * never re-pushed. The delete event in the log remains the history;
+   * when it arrives later, replay materialises the revlog rows.
+   */
+  applyTombstone(tombstone: { store: string; uid: string; deletedAt: number }): boolean {
+    const store = tombstone.store as StoreName;
+    if (!['cards', 'notes', 'notetypes', 'decks', 'configs'].includes(store)) return false;
+    const map = this.mapFor(store);
+    const local = [...map.values()].find((r) => (r as { uid?: string }).uid === tombstone.uid) as
+      | { id: number }
+      | undefined;
+    if (!local) return false;
+    this.remove(store, local.id);
+    this.dropJournalEntry(store, local.id);
+    this.dropDeletedUid(store, local.id);
+    if (store === 'notes') {
+      for (const cardId of this.cardsByNote.get(local.id) ?? []) {
+        const card = this.cards.get(cardId);
+        if (card) {
+          this.remove('cards', card.id);
+          this.dropJournalEntry('cards', card.id);
+          this.dropDeletedUid('cards', card.id);
+        }
+      }
+    }
+    return true;
+  }
+
+  /**
+   * Full snapshot guard (§7): after a >90-day offline stretch, any local
+   * entity absent from the live snapshot and absent from the tombstone set
+   * is treated as deleted. Removed locally, never re-pushed.
+   */
+  applySnapshotGuard(live: Map<string, Set<string>>, tombstoned: Set<string>): number {
+    let removed = 0;
+    for (const store of ['cards', 'notes', 'notetypes', 'decks', 'configs'] as const) {
+      const liveUids = live.get(store);
+      if (!liveUids) continue;
+      const map = this.mapFor(store);
+      for (const row of [...map.values()]) {
+        const uid = (row as { uid?: string }).uid;
+        if (typeof uid !== 'string' || liveUids.has(uid) || tombstoned.has(uid)) continue;
+        const id = (row as { id: number }).id;
+        this.remove(store, id);
+        this.dropJournalEntry(store, id);
+        this.dropDeletedUid(store, id);
+        removed++;
+      }
+    }
+    return removed;
+  }
+
+  /**
+   * Today's counter totals from the local event log (§13.1), for the
+   * `counters/{day}` doc: absolute values, counted once per review by home
+   * deck, with the last counted event in canonical order as the
+   * counted-through marker. The day label is rollover-aware.
+   */
+  deriveTodayCounters(): {
+    day: string;
+    newDone: number;
+    revDone: number;
+    countedThrough: { lamport: number; deviceId: string; eventId: string } | null;
+  } {
+    const { totals, countedThrough } = this.countTodayReviewEvents();
+    const start = dayStart(this.today, this.settings.rolloverHour);
+    const d = new Date(start);
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return {
+      day: `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`,
+      newDone: totals.newDone,
+      revDone: totals.revDone,
+      countedThrough,
+    };
+  }
+
   /** Applies records from the sync server. Local changes that are newer win. */
   applyRemote(rows: { store: string; id: string; changedAt: number; data: unknown | null }[]): number {
     let applied = 0;
@@ -1071,28 +1386,53 @@ export class Collection {
    * again: that creates a fresh review event with a new eventId, which
    * counts normally while the original stays excluded.
    */
-  private reconcileTodayCounters() {
+  /**
+   * Counts today's review events once each: per deck (home deck plus
+   * parents, as the deck screen shows) and as global totals (by home deck
+   * only, so a review is never counted twice). The counted-through marker
+   * is the last counted event in canonical Lamport order. Shared by
+   * reconcileTodayCounters (local deck counters) and deriveTodayCounters
+   * (the Firestore `counters/{day}` doc, §13.1).
+   */
+  private countTodayReviewEvents(): {
+    counts: Map<number, { newDone: number; revDone: number }>;
+    totals: { newDone: number; revDone: number };
+    countedThrough: { lamport: number; deviceId: string; eventId: string } | null;
+  } {
     const today = this.today;
     const rolloverHour = this.settings.rolloverHour;
     const deckIdsByUid = new Map([...this.decks.values()].map((deck) => [deck.uid, deck.id]));
     const compensated = compensatedEventIds([...this.events.values()]);
     const counts = new Map<number, { newDone: number; revDone: number }>();
-    for (const event of this.events.values()) {
-      if (event.kind !== 'review') continue;
-      if (compensated.has(event.eventId)) continue;
-      if (dayOf(event.occurredAt, rolloverHour) !== today) continue;
-      if (event.baseState.state !== CardState.New && event.baseState.state !== CardState.Review) continue;
-      const deck = deckIdsByUid.get(event.deckUid);
-      if (deck === undefined) continue;
-      const counted = this.decks.get(deck);
-      if (!counted) continue;
-      for (const d of [counted, ...this.parentDecks(counted)]) {
+    const totals = { newDone: 0, revDone: 0 };
+    let countedThrough: { lamport: number; deviceId: string; eventId: string } | null = null;
+    const counted = orderByLamport(
+      [...this.events.values()].filter((event) => {
+        if (event.kind !== 'review') return false;
+        if (compensated.has(event.eventId)) return false;
+        if (dayOf(event.occurredAt, rolloverHour) !== today) return false;
+        if (event.baseState.state !== CardState.New && event.baseState.state !== CardState.Review) return false;
+        return deckIdsByUid.has(event.deckUid) && this.decks.has(deckIdsByUid.get(event.deckUid)!);
+      }),
+    );
+    for (const event of counted) {
+      const deck = this.decks.get(deckIdsByUid.get(event.deckUid)!);
+      if (!deck) continue;
+      if (event.baseState.state === CardState.New) totals.newDone++;
+      else totals.revDone++;
+      for (const d of [deck, ...this.parentDecks(deck)]) {
         const c = counts.get(d.id) ?? { newDone: 0, revDone: 0 };
         if (event.baseState.state === CardState.New) c.newDone++;
         else c.revDone++;
         counts.set(d.id, c);
       }
+      countedThrough = { lamport: event.lamport, deviceId: event.deviceId, eventId: event.eventId };
     }
+    return { counts, totals, countedThrough };
+  }
+
+  private reconcileTodayCounters() {
+    const { counts } = this.countTodayReviewEvents();
     for (const deck of this.decks.values()) {
       const t = this.deckToday(deck);
       const c = counts.get(deck.id) ?? { newDone: 0, revDone: 0 };

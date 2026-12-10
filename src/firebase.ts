@@ -16,6 +16,7 @@
  */
 import type { Auth } from 'firebase/auth';
 import type { FirebaseApp } from 'firebase/app';
+import type { Firestore } from 'firebase/firestore';
 
 export interface FirebaseConfig {
   apiKey: string;
@@ -48,6 +49,31 @@ export function getFirebaseConfig(): FirebaseConfig | null {
 
 export function isFirebaseConfigured(): boolean {
   return getFirebaseConfig() !== null;
+}
+
+let firestorePromise: Promise<Firestore> | null = null;
+
+/**
+ * The Firestore instance, loading the SDK on first use so local-only runs
+ * never fetch it. Throws when Firebase is not configured. Firestore is
+ * transport only (issue #34); the local IndexedDB collection stays the
+ * source of truth.
+ */
+export function getFirestoreDb(): Promise<Firestore> {
+  if (!firestorePromise) {
+    firestorePromise = (async () => {
+      const config = getFirebaseConfig();
+      if (!config) throw new Error('Firestore is not configured for this install');
+      const { initializeApp, getApps, getApp } = await import('firebase/app');
+      if (!appPromise) {
+        appPromise = Promise.resolve(getApps().length ? getApp() : initializeApp(config));
+      }
+      const app = await appPromise;
+      const { getFirestore } = await import('firebase/firestore');
+      return getFirestore(app);
+    })();
+  }
+  return firestorePromise;
 }
 
 let appPromise: Promise<FirebaseApp> | null = null;

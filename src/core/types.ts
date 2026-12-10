@@ -298,6 +298,28 @@ export interface ReviewEvent {
   delivery: 'pending' | 'acked';
 }
 
+/**
+ * A same-field note conflict (FIREBASE_SYNC_DESIGN.md §11): two devices
+ * edited the same field differently. The local value is kept; the record
+ * carries both values verbatim for a later resolution UI. No resolution UI
+ * exists yet (issue #34 records, it does not resolve).
+ */
+export interface SyncConflict {
+  id: string;
+  store: 'notes' | 'decks' | 'configs' | 'notetypes';
+  uid: string;
+  /** e.g. `fields[0]`, `tags:leech`, or `notetypeId`. */
+  field: string;
+  localValue: unknown;
+  remoteValue: unknown;
+  localDevice: string;
+  remoteDevice: string;
+  localOccurredAt: number;
+  remoteOccurredAt: number;
+  status: 'open' | 'resolved';
+  createdAt: number;
+}
+
 export type SchedulerKind = 'fsrs' | 'sm2';
 export type Theme = 'system' | 'light' | 'dark';
 export type GestureAction =
