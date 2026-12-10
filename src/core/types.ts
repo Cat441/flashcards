@@ -265,7 +265,7 @@ export interface ReviewEvent {
   manual?:
     | { action: 'forget'; resetCounts: boolean; newPosition: number }
     | { action: 'setDueDate'; dueDay: number; interval: number; ease: number }
-    | { action: 'patch'; patch: Partial<Pick<Card, 'state' | 'due' | 'ivl' | 'ease' | 'reps' | 'lapses' | 'step' | 'stability' | 'difficulty' | 'lastReview' | 'suspended' | 'buried' | 'buriedDay' | 'flag'>> };
+    | { action: 'patch'; patch: { [K in keyof Pick<Card, 'state' | 'due' | 'ivl' | 'ease' | 'reps' | 'lapses' | 'step' | 'stability' | 'difficulty' | 'lastReview' | 'suspended' | 'buried' | 'buriedDay' | 'flag'>]?: Pick<Card, K>[K] | null } };
   result: {
     card: Card;
     revlog?: Revlog;
