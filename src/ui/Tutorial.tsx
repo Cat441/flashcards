@@ -12,7 +12,7 @@ const STEPS: { title: string; body: string }[] = [
   },
   {
     title: 'Grade yourself honestly',
-    body: "Try to recall the answer before revealing it. Tap Again if you forgot it, Good if you remembered it. Good is the button you'll use most.",
+    body: "Try to recall the answer before revealing it. Tap AGAIN if you forgot it, GOOD if you remembered it. GOOD is the button you'll use most.",
   },
   {
     title: 'Add your own cards',
