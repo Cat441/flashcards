@@ -158,8 +158,9 @@ function recomputeReview(card: Card, event: ReviewEvent): { card: Card; revlog: 
 export function replayReviewEvents(
   localCard: Card,
   input: readonly ReviewEvent[],
-  homeDeckId: number,
+  homeDeckId: number | ((event: ReviewEvent) => number),
 ): ReplayResult {
+  const deckIdFor = (event: ReviewEvent) => typeof homeDeckId === 'number' ? homeDeckId : homeDeckId(event);
   const unique = new Map<string, ReviewEvent>();
   for (const event of input) {
     if (event.cardUid !== localCard.uid) continue;
@@ -181,7 +182,7 @@ export function replayReviewEvents(
     throw new ReplayBaseConflictError(localCard.uid, minBaseRev);
   }
 
-  let card = applySnapshot(localCard, baseline, homeDeckId);
+  let card = applySnapshot(localCard, baseline, deckIdFor(baseCandidates[0]));
   card.rev = minBaseRev;
   const revlogs: Revlog[] = [];
 
@@ -192,14 +193,20 @@ export function replayReviewEvents(
     let revlog: Revlog | undefined;
 
     if (baseMatches) {
-      next = applySnapshot(previous, event.result.card, homeDeckId);
+      next = applySnapshot(previous, event.result.card, deckIdFor(event));
       revlog = event.result.revlog ? { ...event.result.revlog } : undefined;
     } else if (event.kind === 'review') {
       const recomputed = recomputeReview(previous, event);
       next = recomputed.card;
+      next.deckId = deckIdFor(event);
+      delete next.odid;
+      delete next.odue;
       revlog = recomputed.revlog;
     } else {
       next = manualResult(previous, event);
+      next.deckId = deckIdFor(event);
+      delete next.odid;
+      delete next.odue;
       revlog = event.result.revlog ? { ...event.result.revlog } : undefined;
     }
 
