@@ -125,11 +125,26 @@ describe('redesign shell desktop sidebar', () => {
 describe('redesign shell motion', () => {
   it('fades screens in, shrinks buttons on tap, and honours reduced motion', () => {
     expect(css).toContain('@keyframes screen-in');
-    expect(css).toContain('animation: screen-in .38s ease both;');
+    expect(css).toContain('animation: screen-in .38s ease;');
     expect(css).toContain('transform: scale(.97);');
     expect(css).toContain('outline: 3px solid color-mix(in srgb, var(--accent) 55%, transparent);');
     expect(css).toContain('@media (prefers-reduced-motion: reduce)');
     expect(css).toContain('animation-duration: .01ms !important;');
+  });
+
+  it('screen-in carries no fill mode, so sheets are not trapped under the tab bar', () => {
+    // #131: the fill-both animation left a computed transform
+    // (matrix(1,0,0,1,0,0), not none) on .screen, making it a stacking
+    // context: the fixed backdrop of the New deck prompt sheet was
+    // trapped inside it and the phone tab bar painted over the sheet's
+    // Create deck button at 390px. With no fill mode the animation ends
+    // at the natural state and the sheet paints above the tab bar.
+    // Same class as the push-in fix in PR #122.
+    const rule = css.match(/\.screen \{[^}]*\}/)?.[0] ?? '';
+    expect(rule).toContain('animation: screen-in');
+    expect(rule).not.toContain('both');
+    expect(rule).not.toContain('forwards');
+    expect(rule).not.toContain('backwards');
   });
 });
 
