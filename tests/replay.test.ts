@@ -12,8 +12,8 @@ function card(patch: Partial<Card> = {}): Card {
   return {
     id: 100,
     uid: 'stable-card-uid',
-    rev: 1,
-    v: 1,
+    rev: 2,
+    v: 2,
     noteId: 10,
     deckId: 20,
     ord: 0,
@@ -47,7 +47,7 @@ function reviewEvent(
     now: occurredAt,
     today: dayOf(occurredAt, ROLLOVER),
     rolloverHour: ROLLOVER,
-    conf: { ...DEFAULT_CONFIG, id: 20, uid: 'config-uid', rev: 1, v: 1, name: 'Default', mod: NOW },
+    conf: { ...DEFAULT_CONFIG, id: 20, uid: 'config-uid', rev: 2, v: 2, name: 'Default', mod: NOW },
     scheduler: 'fsrs' as const,
     fuzz: false,
     fuzzSeed: base.uid,
@@ -61,7 +61,7 @@ function reviewEvent(
     eventId,
     deviceId,
     deviceSequence,
-    v: 1,
+    v: 2,
     cardId: base.id,
     ease: rating,
     ivl: outcome.revlogIvl,
@@ -73,7 +73,7 @@ function reviewEvent(
     difficulty: next.difficulty,
   };
   return {
-    v: 1,
+    v: 2,
     eventId,
     kind: 'review',
     cardUid: base.uid,
@@ -160,7 +160,7 @@ describe('deterministic review replay', () => {
   it('replays manual scheduling patches without manufacturing review rows', () => {
     const base = card();
     const event: ReviewEvent = {
-      v: 1,
+      v: 2,
       eventId: 'manual-patch',
       kind: 'manual',
       cardUid: base.uid,
@@ -196,7 +196,7 @@ describe('deterministic review replay', () => {
     const base = card();
     const first = reviewEvent(base, 3, 'device-a', 1, NOW + 1_000, 'event-review');
     const manual: ReviewEvent = {
-      v: 1,
+      v: 2,
       eventId: 'event-forget',
       kind: 'manual',
       cardUid: base.uid,
@@ -204,7 +204,7 @@ describe('deterministic review replay', () => {
       deviceId: 'device-b',
       deviceSequence: 1,
       occurredAt: NOW + 2_000,
-      baseRev: 1,
+      baseRev: 2,
       baseState: { ...base },
       rating: 0,
       timeMs: 0,
@@ -231,7 +231,7 @@ describe('deterministic review replay', () => {
           eventId: 'event-forget',
           deviceId: 'device-b',
           deviceSequence: 1,
-          v: 1,
+          v: 2,
           cardId: base.id,
           ease: 0,
           ivl: 0,
