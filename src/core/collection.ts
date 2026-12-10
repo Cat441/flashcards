@@ -800,10 +800,10 @@ export class Collection {
       if (
         (event.kind === 'review' &&
           (!event.sched || !Object.prototype.hasOwnProperty.call(event.sched, 'baseMemoryState') || event.rating < 1 || event.rating > 4 || !event.result.revlog)) ||
-        (event.kind === 'manual' && (!event.manual || event.rating !== 0)) ||
+        (event.kind === 'manual' && (!event.manual || event.rating !== 0 || event.sched !== null)) ||
         (event.kind === 'manual' && !['forget', 'setDueDate', 'patch'].includes(event.manual!.action)) ||
         (event.kind === 'review' && !['fsrs', 'sm2'].includes(event.sched!.scheduler)) ||
-        (event.result.revlog && event.result.revlog.eventId !== event.eventId)
+        (event.result.revlog && (event.result.revlog.eventId !== event.eventId || event.result.revlog.deviceId !== event.deviceId || event.result.revlog.deviceSequence !== event.deviceSequence))
       ) {
         throw new Error(`Review event ${event.eventId} has an invalid operation or result envelope.`);
       }
