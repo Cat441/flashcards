@@ -368,6 +368,11 @@ describe('deterministic review replay', () => {
     const second = reviewEvent(base, 3, 'device-b', 1, NOW + 2_000, 'event-second', 2, true);
     const replay = replayReviewEvents(base, [second, first], 20);
     const pinned = nextStates(first.result.card, second.sched!, [])[3];
+    // The unpinned draw uses the replayed card's incremented reps as the
+    // fuzz seed instead of the originating card's pinned reps, so the
+    // fixture must actually distinguish the two draws.
+    const unpinned = nextStates(first.result.card, { ...second.sched!, seedReps: undefined }, [])[3];
+    expect(pinned.card.ivl).not.toBe(unpinned.card.ivl);
     expect(replay.card.ivl).toBe(pinned.card.ivl);
     expect(replay.card.stability).toBe(pinned.card.stability);
   });
