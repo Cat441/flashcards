@@ -121,7 +121,7 @@ describe('deterministic review replay', () => {
     expect(replayB.revlogs).toHaveLength(2);
     expect(replayA.revlogs.map((row) => row.eventId)).toEqual(['event-good', 'event-again']);
     expect(replayB.revlogs.every((row) => row.cardId === 900)).toBe(true);
-    expect(replayA.revlogs[1].ivl).not.toBe(again.result.revlog.ivl);
+    expect(replayA.revlogs[1].ivl).not.toBe(again.result.revlog!.ivl);
   });
 
   it('uses cached results when the event base revision and state match', () => {
