@@ -25,6 +25,9 @@ const paths: Record<string, string> = {
   tag: 'M20.6 13.4l-7.2 7.2a2 2 0 0 1-2.8 0L3 13V3h10l7.6 7.6a2 2 0 0 1 0 2.8zM7.5 7.5h.01',
   sort: 'M7 4v16M3 16l4 4 4-4M17 20V4M13 8l4-4 4 4',
   play: 'M7 4l13 8-13 8z',
+  list: 'M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01',
+  share: 'M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8M16 6l-4-4-4 4M12 2v13',
+  trash: 'M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M10 11v6M14 11v6',
 };
 
 export function Icon({ name, size }: { name: keyof typeof paths | string; size?: number }) {
@@ -154,7 +157,7 @@ export function Row(props: {
   return <div class={`row static ${props.class ?? ''}`}>{inner}</div>;
 }
 
-export function Sheet(props: { onClose: () => void; title?: string; children: ComponentChildren }) {
+export function Sheet(props: { onClose: () => void; title?: string; label?: string; class?: string; children: ComponentChildren }) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -167,7 +170,7 @@ export function Sheet(props: { onClose: () => void; title?: string; children: Co
   }, [props.onClose]);
   return (
     <div class="backdrop" onClick={(e) => e.target === e.currentTarget && props.onClose()}>
-      <div class="sheet" role="dialog" aria-label={props.title}>
+      <div class={`sheet${props.class ? ` ${props.class}` : ''}`} role="dialog" aria-label={props.label ?? props.title}>
         {props.title && <h2>{props.title}</h2>}
         {props.children}
       </div>

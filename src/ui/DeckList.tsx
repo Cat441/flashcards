@@ -1,122 +1,132 @@
-import { col, downloadFile, navigate, toast, useCol } from './state';
-import { Icon, NavBar, actionSheet, confirm, prompt } from './components';
-import { DEFAULT_DECK_ID, type Counts, type DeckNode } from '../core/collection';
-import { makeBackup } from '../importers/backup';
-import { exportNotesText } from '../importers/csv';
-import { formatInterval } from '../core/time';
+import { col, navigate, useCol } from './state';
+import { Icon, NavBar, prompt } from './components';
+import type { DeckNode } from '../core/collection';
+import { deckColor, deckProgress, dueOfCounts, goalPercent, studiedToday } from './deckUtil';
 
-function CountsView({ c }: { c: Counts }) {
+// Redesign PR 2 — Decks screen (spec sections 2, 10, 12).
+//
+// The summary, the grouped deck rows and the "+ New deck" button follow the
+// approved mockup. Counts are labelled with coloured dots everywhere (#112:
+// blue = new, orange = learning, green = review). Empty decks stay in the
+// list with "No cards yet" and an "Add cards" pill (#114). The storage note
+// stays a single in-flow line below the list (#107, #108); there is no
+// banner. The old deck menu (14 entries) and the old Decks "+" create-deck
+// menu are gone: the menu lives on the deck detail screen now, and creating
+// a card is the navbar's nav-add from PR 1.
+
+function DotCount({ n, kind, label }: { n: number; kind: 'new' | 'learn' | 'review'; label: string }) {
   return (
-    <div class="counts">
-      <span class={c.new ? 'c-new' : 'c-zero'}>{c.new}</span>
-      <span class={c.learn ? 'c-learn' : 'c-zero'}>{c.learn}</span>
-      <span class={c.review ? 'c-review' : 'c-zero'}>{c.review}</span>
-    </div>
+    <span class="dot-count">
+      <i class={`dot-${kind}`} />
+      {n} {label}
+    </span>
   );
 }
 
-export async function deckMenu(node: DeckNode) {
-  const d = node.deck;
-  const safeName = d.name.replace(/[^\w.-]+/g, '_');
-  await actionSheet(d.name, [
-    { label: 'Study', run: () => navigate(`study/${d.id}`) },
-    { label: 'Rebuild', run: () => toast(`${col.rebuildFiltered(d.id)} cards gathered`), hidden: col.settings.simpleMode || !d.dyn },
-    { label: 'Empty', run: () => col.emptyFiltered(d.id), hidden: col.settings.simpleMode || !d.dyn },
-    { label: 'Edit filtered deck', run: () => navigate(`filtered/${d.id}`), hidden: col.settings.simpleMode || !d.dyn },
-    { label: 'Options', run: () => navigate(`options/${d.id}`), hidden: col.settings.simpleMode || !!d.dyn },
-    { label: 'Custom Study', run: () => navigate(`custom-study/${d.id}`), hidden: col.settings.simpleMode || !!d.dyn },
-    { label: 'Browse cards', run: () => navigate(`browse?q=${encodeURIComponent(`deck:"${d.name}"`)}`) },
-    { label: 'Add note here', run: () => navigate(`add?deck=${d.id}`), hidden: !!d.dyn },
-    {
-      label: 'Add subdeck',
-      hidden: !!d.dyn,
-      run: async () => {
-        const name = await prompt('New subdeck', '', { placeholder: 'Name', ok: 'Add' });
-        if (name?.trim()) col.getOrCreateDeck(`${d.name}::${name}`);
-      },
-    },
-    {
-      label: 'Rename',
-      run: async () => {
-        const name = await prompt('Rename deck', d.name, { message: 'Use :: to nest decks, e.g. Parent::Child', ok: 'Rename' });
-        if (!name) return;
-        try {
-          col.renameDeck(d.id, name);
-        } catch (e) {
-          toast((e as Error).message);
-        }
-      },
-    },
-    { label: 'Unbury', run: () => col.unburyDeck(d.id), hidden: !!d.dyn },
-    {
-      label: 'Export deck (backup .json)',
-      run: async () => {
-        const ids = new Set(col.deckAndChildren(d.id).map((x) => x.id));
-        const b = await makeBackup(col, { deckIds: ids });
-        downloadFile(`${safeName}.json`, JSON.stringify(b), 'application/json');
-      },
-    },
-    {
-      label: "Export this deck's notes",
-      run: () => {
-        const ids = new Set(col.deckAndChildren(d.id).map((x) => x.id));
-        const cards = [...col.cards.values()].filter((c) => ids.has(c.deckId) || (c.odid !== undefined && ids.has(c.odid)));
-        downloadFile(`${safeName}.txt`, exportNotesText(col, cards.map((c) => c.id)), 'text/plain');
-      },
-    },
-    {
-      label: 'Delete',
-      destructive: true,
-      run: async () => {
-        const msg = d.dyn
-          ? 'Cards will return to their original decks.'
-          : d.id === DEFAULT_DECK_ID
-            ? `This clears this deck and its subdecks, including ${node.total} card${node.total === 1 ? '' : 's'}. The default deck will remain available as “Default”.`
-            : `This deletes the deck and its ${node.total} card${node.total === 1 ? '' : 's'}.`;
-        if (await confirm(`Delete “${node.label}”?`, msg, 'Delete', true)) {
-          col.deleteDeck(d.id);
-          toast('Deck deleted', { label: 'Undo', run: () => col.undo() });
-        }
-      },
-    },
-  ]);
+function RowCounts({ node }: { node: DeckNode }) {
+  const c = node.counts;
+  if (node.total === 0) return <span>No cards yet</span>;
+  const parts = [];
+  if (c.new > 0) parts.push(<DotCount n={c.new} kind="new" label="new" />);
+  if (c.learn > 0) parts.push(<DotCount n={c.learn} kind="learn" label="learning" />);
+  if (c.review > 0) parts.push(<DotCount n={c.review} kind="review" label="review" />);
+  if (!parts.length) return <span>All caught up</span>;
+  return <>{parts}</>;
 }
 
-function DeckRows({ nodes }: { nodes: DeckNode[] }) {
+function DeckRows({ nodes, depth }: { nodes: DeckNode[]; depth: number }) {
   return (
     <>
-      {nodes.map((n) => (
-        <>
-          <div class="deck-row" style={{ paddingLeft: `${n.depth * 18}px` }}>
-            {n.children.length ? (
-              <button
-                class={`twisty ${n.deck.collapsed ? '' : 'open'}`}
-                aria-label={n.deck.collapsed ? 'Expand' : 'Collapse'}
-                onClick={() => col.setDeckCollapsed(n.deck.id, !n.deck.collapsed)}
-              >
-                <Icon name="chevron" />
-              </button>
-            ) : (
-              <span class="twisty" />
-            )}
-            <button
-              class={`name ${n.deck.dyn ? 'filtered' : ''}`}
-              onClick={() => navigate(`study/${n.deck.id}`)}
-              onContextMenu={(e) => {
-                e.preventDefault();
-                void deckMenu(n);
+      {nodes.map((n) => {
+        const due = dueOfCounts(n.counts);
+        const hasKids = n.children.length > 0;
+        const collapsed = n.deck.collapsed;
+        const empty = n.total === 0;
+        const progress = deckProgress(n.deck.id, due);
+        // Separator lines up with the start of the deck name: row padding +
+        // tile + gap, plus the twisty and the nesting indent when present.
+        const sep = 74 + depth * 18 + (hasKids ? 42 : 0);
+        return (
+          <>
+            <div
+              class={`deck-row${hasKids ? ' has-twisty' : ''}`}
+              role="button"
+              tabIndex={0}
+              aria-label={`${n.label}, ${empty ? 'no cards yet' : `${due} due`}`}
+              style={`--sep:${sep}px;--pad:${16 + depth * 18}px`}
+              onClick={(e) => {
+                // The twisty and the Study button are real buttons inside
+                // the row; their own handlers run, the row does not navigate.
+                if ((e.target as HTMLElement).closest('button')) return;
+                navigate(`deck/${n.deck.id}`);
+              }}
+              onKeyDown={(e) => {
+                if (e.target !== e.currentTarget) return;
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  navigate(`deck/${n.deck.id}`);
+                }
               }}
             >
-              <span class="title">{n.label}</span>
-            </button>
-            <CountsView c={n.counts} />
-            <button class="icon-btn more" aria-label={`${n.label} options`} onClick={() => void deckMenu(n)}>
-              <Icon name="more" />
-            </button>
-          </div>
-          {!n.deck.collapsed && n.children.length > 0 && <DeckRows nodes={n.children} />}
-        </>
-      ))}
+              {hasKids && (
+                <button
+                  class={`twisty ${collapsed ? '' : 'open'}`}
+                  aria-label={collapsed ? `Expand ${n.label}` : `Collapse ${n.label}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    col.setDeckCollapsed(n.deck.id, !collapsed);
+                  }}
+                >
+                  <Icon name="chevron" />
+                </button>
+              )}
+              <span class="deck-tile" style={`background:${deckColor(n.deck.id)}`}>
+                {n.label.charAt(0)}
+              </span>
+              <span class="deck-meta">
+                <span class="deck-name">{n.label}</span>
+                <span class="deck-sub">
+                  <RowCounts node={n} />
+                </span>
+              </span>
+              {empty ? (
+                <span class="due-pill zero">{n.deck.dyn ? 'Empty' : 'Add cards'}</span>
+              ) : (
+                <span class={`due-pill${due === 0 ? ' zero' : ''}`}>{due} due</span>
+              )}
+              <span class="chev">
+                <Icon name="chevron" />
+              </span>
+              <span class="deck-progress">
+                <i style={`width:${progress}%;background:${deckColor(n.deck.id)}`} />
+              </span>
+              <button
+                class="deck-study"
+                disabled={empty ? !!n.deck.dyn : due === 0}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (empty) navigate(`add?deck=${n.deck.id}`);
+                  else navigate(`study/${n.deck.id}`);
+                }}
+              >
+                {empty ? (
+                  n.deck.dyn ? (
+                    'No cards'
+                  ) : (
+                    'Add cards'
+                  )
+                ) : (
+                  <>
+                    <Icon name="play" />
+                    Study {due} due
+                  </>
+                )}
+              </button>
+            </div>
+            {!collapsed && hasKids && <DeckRows nodes={n.children} depth={depth + 1} />}
+          </>
+        );
+      })}
     </>
   );
 }
@@ -125,52 +135,97 @@ export function DeckList() {
   useCol();
   const tree = col.deckTree();
   const empty = col.cards.size === 0;
-  const today = col.today;
-  const startOfToday = col.dayStart(today);
-  let studied = 0;
-  let ms = 0;
-  for (const r of col.revlog.values()) {
-    if (r.id >= startOfToday && r.ease > 0) {
-      studied++;
-      ms += r.time;
+  // Roots aggregate their subdecks, so summing roots counts every card
+  // once. Filtered decks are excluded, as in the tab badge.
+  let totalDue = 0;
+  const sums = { new: 0, learn: 0, review: 0 };
+  let best: DeckNode | undefined;
+  let bestDue = -1;
+  for (const n of tree) {
+    if (n.deck.dyn) continue;
+    const due = dueOfCounts(n.counts);
+    totalDue += due;
+    sums.new += n.counts.new;
+    sums.learn += n.counts.learn;
+    sums.review += n.counts.review;
+    if (due > bestDue) {
+      bestDue = due;
+      best = n;
     }
   }
+  const studied = studiedToday();
+  const pct = goalPercent(studied, totalDue);
+  const dateLine = new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' });
 
-  const addMenu = () =>
-    actionSheet(undefined, [
-      {
-        label: 'Create deck',
-        run: async () => {
-          const name = await prompt('New deck', '', { placeholder: 'Deck name (use :: for subdecks)', ok: 'Create' });
-          if (name?.trim()) col.getOrCreateDeck(name);
-        },
-      },
-      { label: 'Create filtered deck', run: () => navigate('filtered/new'), hidden: col.settings.simpleMode },
-    ]);
+  const newDeck = async () => {
+    const name = await prompt('New deck', '', { placeholder: 'Deck name (use :: for subdecks)', ok: 'Create' });
+    if (name?.trim()) col.getOrCreateDeck(name);
+  };
 
   return (
     <div class="screen">
-      <NavBar
-        title="Decks"
-        left={
-          <button class="icon-btn" onClick={() => navigate('import')} aria-label="Import">
-            <Icon name="import" />
+      <NavBar title="Decks" />
+      <div class="content decks">
+        <div class="large-head">
+          <p class="date-line">{dateLine}</p>
+          <h2>Decks</h2>
+        </div>
+        <div class="summary">
+          <div class="summary-top">
+            <div>
+              <div class="due-num">{totalDue}</div>
+              <div class="due-label">cards due today</div>
+              <div class="due-break">
+                <DotCount n={sums.new} kind="new" label="new" />
+                <DotCount n={sums.learn} kind="learn" label="learning" />
+                <DotCount n={sums.review} kind="review" label="review" />
+              </div>
+            </div>
+            <div class="ring-wrap" role="img" aria-label={`Daily goal, ${pct} percent complete`}>
+              <svg width="78" height="78" viewBox="0 0 84 84" aria-hidden="true">
+                <circle class="ring-bg" cx="42" cy="42" r="36" fill="none" stroke-width="9" />
+                <circle
+                  class="ring-fg"
+                  cx="42"
+                  cy="42"
+                  r="36"
+                  fill="none"
+                  stroke-width="9"
+                  stroke-dasharray="226.2"
+                  stroke-dashoffset={226.2 * (1 - pct / 100)}
+                />
+              </svg>
+              <div class="ring-center">
+                <b>{pct}%</b>
+                <span>daily goal</span>
+              </div>
+            </div>
+          </div>
+          <button
+            class="primary-btn"
+            disabled={totalDue === 0}
+            onClick={() => {
+              if (best && bestDue > 0) navigate(`study/${best.deck.id}`);
+            }}
+          >
+            <Icon name="play" />
+            {totalDue === 0 ? 'All caught up' : 'Study now'}
           </button>
-        }
-        right={
-          <button class="icon-btn" onClick={() => void addMenu()} aria-label="Add deck">
+        </div>
+
+        <div class="section-head">
+          <h3>Your decks</h3>
+          <button onClick={() => void newDeck()}>
             <Icon name="add" />
+            New deck
           </button>
-        }
-      />
-      <div class="content">
-        {empty ? (
-          <div class="empty-state">
-            <h2>No cards yet</h2>
-            <p>
-              Import an Anki package (.apkg / .colpkg), a card store (.db), a backup or a CSV file, or start adding
-              notes. Everything stays in this browser.
-            </p>
+        </div>
+        <div class="group deck-list">
+          <DeckRows nodes={tree} depth={0} />
+        </div>
+
+        {empty && (
+          <div class="no-cards">
             <div class="row-actions" style="justify-content:center">
               <button class="btn primary" onClick={() => navigate('import')}>
                 Import
@@ -183,18 +238,8 @@ export function DeckList() {
               Looking for a deck? <a href="#/import">Get a free Spanish starter deck</a>
             </p>
           </div>
-        ) : (
-          <>
-            <p class="today-line">
-              {studied
-                ? `Studied ${studied} card${studied === 1 ? '' : 's'} in ${formatInterval(ms / 1000)} today`
-                : 'Tap a deck to study'}
-            </p>
-            <div class="group" style="padding-left:4px">
-              <DeckRows nodes={tree} />
-            </div>
-          </>
         )}
+
         {/* Storage note, said once, in flow below the list. Never an overlay
             banner: the old banner covered the study navbar (#107), and the
             warning was repeated in three places (#108). */}

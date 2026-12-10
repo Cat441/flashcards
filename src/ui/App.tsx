@@ -3,6 +3,8 @@ import { useRoute, useToast, applyTheme, col, navigate, toast, useCol, useSessio
 import { Icon } from './components';
 import { AuthScreen } from './Auth';
 import { DeckList } from './DeckList';
+import { DeckDetail } from './DeckDetail';
+import { deckColor } from './deckUtil';
 import { Study } from './Study';
 import { Browse, SearchHelp } from './Browse';
 import { AddScreen, EditScreen } from './Editor';
@@ -21,17 +23,17 @@ const TABS = [
   { path: 'settings', icon: 'settings', label: 'Settings' },
 ];
 
-// Deck colours for the sidebar rows (same swatches as the new-deck sheet).
-const DECK_COLORS = ['#5856d6', '#0e7c86', '#d96c00', '#c9346b', '#1e8a49', '#0a6ed1'];
-const deckColor = (id: number) => DECK_COLORS[((id % DECK_COLORS.length) + DECK_COLORS.length) % DECK_COLORS.length];
+// Deck colours live in deckUtil now (shared with the deck tiles).
 
-/** Total cards due today across all real decks (filtered decks excluded). */
+/** Total cards due today across all real decks (filtered decks excluded).
+ * Roots aggregate their subdecks, so summing roots counts every card once:
+ * summing every deck double-counted nested decks (a parent's counts
+ * already include its children). */
 function totalDue(): number {
   let n = 0;
-  for (const d of col.sortedDecks()) {
-    if (d.dyn) continue;
-    const c = col.counts(d.id);
-    n += c.new + c.learn + c.review;
+  for (const node of col.deckTree()) {
+    if (node.deck.dyn) continue;
+    n += node.counts.new + node.counts.learn + node.counts.review;
   }
   return n;
 }
@@ -62,7 +64,7 @@ function Sidebar({ head, due }: { head: string | undefined; due: number }) {
           <a
             href={`#/${t.path}`}
             class="side-item"
-            aria-current={(head ?? '') === t.path ? 'page' : undefined}
+            aria-current={(head ?? '') === t.path || (head === 'deck' && t.path === '') ? 'page' : undefined}
           >
             <Icon name={t.icon} />
             {t.label}
@@ -77,7 +79,7 @@ function Sidebar({ head, due }: { head: string | undefined; due: number }) {
             {roots.map((n) => {
               const d = n.counts.new + n.counts.learn + n.counts.review;
               return (
-                <button class="side-deck" onClick={() => navigate(`study/${n.deck.id}`)}>
+                <button class="side-deck" onClick={() => navigate(`deck/${n.deck.id}`)}>
                   <i style={`background:${deckColor(n.deck.id)}`} />
                   <span>{n.label}</span>
                   {d > 0 && <b>{d}</b>}
@@ -162,6 +164,9 @@ export function App() {
     case '':
       screen = <DeckList />;
       break;
+    case 'deck':
+      screen = <DeckDetail key={a} deckId={Number(a)} />;
+      break;
     case 'study':
       screen = <Study key={a} deckId={Number(a)} tourNonce={tourNonce} onTourConsumed={consumeTour} />;
       break;
@@ -240,7 +245,7 @@ export function App() {
               {TABS.map((t) => (
                 <a
                   href={`#/${t.path}`}
-                  class={(head ?? '') === t.path ? 'active' : ''}
+                  class={(head ?? '') === t.path || (head === 'deck' && t.path === '') ? 'active' : ''}
                   onClick={(e) => {
                     const el = e.currentTarget;
                     el.classList.remove('pop');

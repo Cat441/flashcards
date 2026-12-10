@@ -1925,6 +1925,59 @@ export class Collection {
     };
   }
 
+  /**
+   * First `limit` cards in the order the study session would serve them,
+   * for the deck detail "Up next" list. Replays nextCard's pick order over
+   * copies of the gathered queues (due learning first, then new/review by
+   * the deck's new-mix setting, then learn-ahead), without starting a
+   * session or answering anything, so the preview never disturbs the
+   * real queue.
+   */
+  upNext(deckId: number, limit: number): { card: Card; queue: 'new' | 'learn' | 'review' }[] {
+    const deck = this.decks.get(deckId);
+    if (!deck) return [];
+    const now = this.clock();
+    const { news, reviews, learn } = this.gather(deck, new Map());
+    const newQ = [...news];
+    const revQ = [...reviews];
+    const learnQ = learn.filter((c) => c.due <= now);
+    const aheadQ = learn.filter((c) => c.due > now && c.due <= now + this.settings.learnAheadMins * 60_000);
+    const conf = this.configFor(deck.id);
+    const out: { card: Card; queue: 'new' | 'learn' | 'review' }[] = [];
+    let sinceNew = 0;
+    while (out.length < limit) {
+      if (learnQ.length) {
+        out.push({ card: learnQ.shift()!, queue: 'learn' });
+        continue;
+      }
+      if (newQ.length || revQ.length) {
+        let pickNew: boolean;
+        if (!revQ.length) pickNew = true;
+        else if (!newQ.length) pickNew = false;
+        else if (conf.newMix === 'before') pickNew = true;
+        else if (conf.newMix === 'after') pickNew = false;
+        else {
+          const every = (revQ.length + newQ.length) / newQ.length;
+          pickNew = sinceNew + 1 >= every;
+        }
+        if (pickNew) {
+          sinceNew = 0;
+          out.push({ card: newQ.shift()!, queue: 'new' });
+        } else {
+          sinceNew++;
+          out.push({ card: revQ.shift()!, queue: 'review' });
+        }
+        continue;
+      }
+      if (aheadQ.length) {
+        out.push({ card: aheadQ.shift()!, queue: 'learn' });
+        continue;
+      }
+      break;
+    }
+    return out;
+  }
+
   isPreviewCard(card: Card): boolean {
     const d = this.decks.get(card.deckId);
     return !!d?.dyn && !d.dyn.reschedule;
