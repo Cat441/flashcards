@@ -1,6 +1,6 @@
 import { col, downloadFile, navigate, toast, useCol } from './state';
 import { Icon, NavBar, actionSheet, confirm, prompt } from './components';
-import type { Counts, DeckNode } from '../core/collection';
+import { DEFAULT_DECK_ID, type Counts, type DeckNode } from '../core/collection';
 import { makeBackup } from '../importers/backup';
 import { exportNotesText } from '../importers/csv';
 import { formatInterval } from '../core/time';
@@ -70,7 +70,9 @@ export async function deckMenu(node: DeckNode) {
       run: async () => {
         const msg = d.dyn
           ? 'Cards will return to their original decks.'
-          : `This deletes the deck and its ${node.total} card${node.total === 1 ? '' : 's'}.`;
+          : d.id === DEFAULT_DECK_ID
+            ? `This clears this deck and its subdecks, including ${node.total} card${node.total === 1 ? '' : 's'}. The default deck will remain available as “Default”.`
+            : `This deletes the deck and its ${node.total} card${node.total === 1 ? '' : 's'}.`;
         if (await confirm(`Delete “${node.label}”?`, msg, 'Delete', true)) {
           col.deleteDeck(d.id);
           toast('Deck deleted', { label: 'Undo', run: () => col.undo() });

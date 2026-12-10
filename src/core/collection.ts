@@ -730,7 +730,16 @@ export class Collection {
         if (d.dyn) this.emptyFiltered(d.id);
         const cards = [...this.cards.values()].filter((c) => c.deckId === d.id);
         this.deleteCardsAndOrphanNotes(cards.map((c) => c.id));
-        if (d.id === DEFAULT_DECK_ID) continue;
+        if (d.id === DEFAULT_DECK_ID) {
+          // The default deck is required by the collection, but it may have
+          // been renamed by the user. Deleting it clears its cards and
+          // descendants, then restores its canonical name so it does not
+          // survive as an apparently deleted empty deck in pickers.
+          if (d.name !== 'Default') {
+            this.put('decks', { ...d, name: 'Default', mod: this.clock() });
+          }
+          continue;
+        }
         this.remove('decks', d.id);
       }
     });

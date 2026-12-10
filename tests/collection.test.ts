@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { Collection, DEFAULT_CONFIG_ID } from '../src/core/collection';
+import { Collection, DEFAULT_CONFIG_ID, DEFAULT_DECK_ID } from '../src/core/collection';
 import { MemoryPersistence, type StoreName } from '../src/core/db';
 import { isQuotaError } from '../src/core/storage';
 import { DEFAULT_W } from '../src/core/fsrs';
@@ -18,6 +18,32 @@ async function make(nNotes = 30) {
   const parent = col.deckByName('Lang')!;
   return { col, deck, parent, advance: (ms: number) => (now += ms) };
 }
+
+describe('deck deletion', () => {
+  it('restores the protected default deck name after deleting a renamed default deck', async () => {
+    const persistence = new MemoryPersistence();
+    const col = new Collection(persistence);
+    col.clock = () => T0;
+    await col.load();
+
+    col.renameDeck(DEFAULT_DECK_ID, 'Test Deck');
+    col.addNote(NT_BASIC, ['front', 'back'], [], DEFAULT_DECK_ID);
+    expect(col.decks.get(DEFAULT_DECK_ID)?.name).toBe('Test Deck');
+
+    col.deleteDeck(DEFAULT_DECK_ID);
+    expect(col.cards.size).toBe(0);
+    expect(col.notes.size).toBe(0);
+    expect(col.decks.get(DEFAULT_DECK_ID)?.name).toBe('Default');
+    expect(col.sortedDecks().map((d) => d.name)).toEqual(['Default']);
+
+    await col.flush();
+    const reloaded = new Collection(persistence);
+    reloaded.clock = () => T0;
+    await reloaded.load();
+    expect(reloaded.decks.get(DEFAULT_DECK_ID)?.name).toBe('Default');
+    expect(reloaded.sortedDecks().map((d) => d.name)).toEqual(['Default']);
+  });
+});
 
 describe('queues and daily limits', () => {
   it('caps new cards by the preset limit and counts answers against parents', async () => {
