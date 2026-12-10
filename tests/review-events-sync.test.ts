@@ -120,6 +120,31 @@ describe('remote review event application', () => {
     expect(col.cards.get(base.id)).toEqual(snapshot);
   });
 
+  it('records new-card repositioning and day-rollover unbury operations', async () => {
+    let now = NOW;
+    const col = new Collection(new MemoryPersistence());
+    col.clock = () => now;
+    await col.load();
+    const deck = col.getOrCreateDeck('Manual scheduling');
+    const note = col.addNote(NT_BASIC, ['new front', 'new back'], [], deck.id);
+    const newCard = col.cardsOfNote(note.id)[0];
+
+    col.repositionNew([newCard.id], 123);
+    expect([...col.events.values()].at(-1)?.manual).toMatchObject({ action: 'patch', patch: { due: 123 } });
+
+    col.bury([newCard.id]);
+    const beforeRollover = [...col.events.values()].length;
+    now += 86_400_000;
+    col.checkDayRollover();
+    const events = [...col.events.values()].sort((a, b) => a.deviceSequence - b.deviceSequence);
+    expect(events).toHaveLength(beforeRollover + 1);
+    expect(events.at(-1)?.manual).toMatchObject({
+      action: 'patch',
+      patch: { buried: 0, buriedDay: null },
+    });
+    expect(col.cards.get(newCard.id)?.buried).toBe(0);
+  });
+
   it('records bury, suspend, flag, and deck changes as manual patch events', async () => {
     const { col, deck, card } = await makeCollection();
     const destination = col.getOrCreateDeck('Destination');
