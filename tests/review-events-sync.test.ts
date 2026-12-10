@@ -5,7 +5,7 @@ import { MemoryPersistence } from '../src/core/db';
 import { difficultyShifted } from '../src/core/fsrs';
 import { dayOf } from '../src/core/time';
 import { elapsedDays, nextStates, SCHED_VERSIONS } from '../src/core/scheduler';
-import { NT_BASIC } from '../src/core/notetypes';
+import { NT_BASIC, NT_REVERSED } from '../src/core/notetypes';
 import { CardState, type Card, type DeckConfig, type ReviewEvent, type Revlog } from '../src/core/types';
 
 const NOW = new Date(2026, 9, 29, 12, 0, 0).getTime();
@@ -401,5 +401,95 @@ describe('pinned scheduler inputs (SYNC_TEST_PLAN §5)', () => {
     expect(frozen.rev).toBe(base.rev);
     expect(col.revlog.size).toBe(0);
     expect(col.schedVersionBlockedCards.has(base.uid)).toBe(true);
+  });
+});
+
+describe('delete events (SYNC_TEST_PLAN §6.6)', () => {
+  it('a delete syncs, preserves history, and a concurrent review does not resurrect the card', async () => {
+    const { col: colA, card: baseA, persistence: pA } = await makeCollection();
+    const deviceB = await loadDevice(cloneBaseRows(pA));
+    const colB = deviceB.col;
+    const baseB = deviceB.card;
+
+    // A reviews, then deletes. History must survive the delete.
+    await colA.answer(baseA.id, 3, 900);
+    colA.deleteCardsAndOrphanNotes([baseA.id]);
+    expect(colA.cards.has(baseA.id)).toBe(false);
+    expect(colA.notes.has(baseA.noteId)).toBe(false);
+    expect(colA.events.size).toBe(2);
+    expect([...colA.events.values()].map((e) => e.manual?.action ?? e.kind)).toEqual(['review', 'delete']);
+    expect(colA.revlog.size).toBe(2);
+
+    // B concurrently reviews Good.
+    await colB.answer(baseB.id, 3, 900);
+    const reviewEventB = [...colB.events.values()].find((e) => e.kind === 'review')!;
+
+    // Exchange both ways. B's concurrent review is stored in A's event log
+    // AND in A's revlog (history preserved) even though A's card row is
+    // gone, so both devices end up with all three revlog rows.
+    expect(await colA.applyReviewEvents([reviewEventB])).toBe(1);
+    expect(colA.cards.has(baseA.id)).toBe(false);
+    expect(colA.events.size).toBe(3);
+    expect(colA.revlog.size).toBe(3);
+    const materialized = [...colA.revlog.values()].find((row) => row.eventId === reviewEventB.eventId);
+    expect(materialized).toBeDefined();
+    expect(materialized?.cardId).toBe(baseA.id);
+    // Re-delivery adds nothing on A, and the card stays deleted.
+    expect(await colA.applyReviewEvents([reviewEventB])).toBe(0);
+    expect(colA.events.size).toBe(3);
+    expect(colA.revlog.size).toBe(3);
+    expect(colA.cards.has(baseA.id)).toBe(false);
+    expect(await colB.applyReviewEvents([...colA.events.values()])).toBe(2);
+    expect(colB.cards.has(baseB.id)).toBe(false);
+    expect(colB.notes.has(baseB.noteId)).toBe(false);
+    expect(colB.events.size).toBe(3);
+    expect(colB.revlog.size).toBe(3);
+    // Re-delivery adds nothing.
+    expect(await colB.applyReviewEvents([...colA.events.values()])).toBe(0);
+    expect(colB.events.size).toBe(3);
+    expect(colB.revlog.size).toBe(3);
+  });
+
+  it('deleting the same card twice in one call records a single delete event', async () => {
+    const { col, card: base } = await makeCollection();
+    col.deleteCardsAndOrphanNotes([base.id, base.id]);
+    expect(col.cards.has(base.id)).toBe(false);
+    expect(col.events.size).toBe(1);
+    expect([...col.events.values()].every((e) => e.manual?.action === 'delete')).toBe(true);
+    expect(col.revlog.size).toBe(1);
+  });
+
+  it('deleting locally preserves events and revlog rows, and undo does not resurrect the card', async () => {
+    const { col, card: base } = await makeCollection();
+    await col.answer(base.id, 3, 900);
+    col.deleteCardsAndOrphanNotes([base.id]);
+    expect(col.cards.has(base.id)).toBe(false);
+    expect(col.notes.has(base.noteId)).toBe(false);
+    expect(col.events.size).toBe(2);
+    expect(col.revlog.size).toBe(2);
+    // The delete pushed no undo entry, so undo targets the earlier answer;
+    // the card must stay deleted (the delete event stays in the log).
+    const undone = col.undo();
+    expect(undone).toBeDefined();
+    expect(col.cards.has(base.id)).toBe(false);
+    expect(col.notes.has(base.noteId)).toBe(false);
+    expect(col.events.size).toBe(2);
+    expect(col.revlog.size).toBe(2);
+  });
+
+  it('deleting one card of a note keeps the note; deleting the last card removes it', async () => {
+    const { col, deck } = await makeCollection();
+    const note = col.addNote(NT_REVERSED, ['front', 'back'], [], deck.id);
+    const cards = col.cardsOfNote(note.id);
+    expect(cards).toHaveLength(2);
+    col.deleteCardsAndOrphanNotes([cards[0].id]);
+    expect(col.cards.has(cards[0].id)).toBe(false);
+    expect(col.cards.has(cards[1].id)).toBe(true);
+    expect(col.notes.has(note.id)).toBe(true);
+    col.deleteCardsAndOrphanNotes([cards[1].id]);
+    expect(col.cards.has(cards[1].id)).toBe(false);
+    expect(col.notes.has(note.id)).toBe(false);
+    expect(col.events.size).toBe(2);
+    expect([...col.events.values()].every((e) => e.manual?.action === 'delete')).toBe(true);
   });
 });
