@@ -951,10 +951,13 @@ export class Collection {
     let updated = 0;
     const deckIdsByUid = new Map([...this.decks.values()].map((deck) => [deck.uid, deck.id]));
     for (const uid of cardUids) {
-      const card = [...this.cards.values()].find((candidate) => candidate.uid === uid);
-      if (!card) continue;
       const events = [...this.events.values()].filter((event) => event.cardUid === uid);
       if (!events.length || events.some((event) => !deckIdsByUid.has(event.deckUid))) continue;
+      const card = [...this.cards.values()].find((candidate) => candidate.uid === uid);
+      if (!card) {
+        if (this.materializeRevlogForDeletedCard(events)) updated++;
+        continue;
+      }
       const replay = replayReviewEvents(card, events, (event) => deckIdsByUid.get(event.deckUid)!);
       if (replay.schedVersionBlocked) this.schedVersionBlockedCards.add(uid);
       else this.schedVersionBlockedCards.delete(uid);
@@ -991,6 +994,52 @@ export class Collection {
       }
     }
     return updated;
+  }
+
+  /**
+   * Materializes revlog rows for a card whose row is gone (deleted locally
+   * or by a synced delete). A review that arrived after the delete still
+   * gets its revlog row: the event is stored in the log AND in the revlog
+   * (history preserved) but is not applied to any live card, and the card
+   * stays deleted (design §6.3.6, SYNC_TEST_PLAN §6.6). Rows are keyed by
+   * eventId, so re-delivery adds nothing. Returns true when at least one
+   * row was added or changed.
+   *
+   * The row needs a local numeric cardId. Prefer one already materialized
+   * for this card; otherwise use the delete event's result.card.id — the
+   * deleter's snapshot of the card, which is the local id when the delete
+   * was made on this device. Never the review event's own card id: the
+   * originator's numeric id is meaningless on this device.
+   */
+  private materializeRevlogForDeletedCard(events: ReviewEvent[]): boolean {
+    const deleteEvent = events.find((event) => event.manual?.action === 'delete');
+    if (!deleteEvent) return false;
+    const existingByEventId = new Map([...this.revlog.values()].map((row) => [row.eventId, row]));
+    const localCardId =
+      events.map((event) => existingByEventId.get(event.eventId)).find((row): row is Revlog => !!row)?.cardId
+      ?? deleteEvent.result.card.id;
+    let materialized = false;
+    for (const event of events) {
+      const template = event.result.revlog;
+      if (!template) continue;
+      const existing = existingByEventId.get(event.eventId);
+      const row: Revlog = {
+        ...template,
+        id: existing?.id ?? this.newId(),
+        cardId: localCardId,
+        occurredAt: event.occurredAt,
+        eventId: event.eventId,
+        deviceId: event.deviceId,
+        deviceSequence: event.deviceSequence,
+        v: template.v,
+      };
+      if (!existing || JSON.stringify(existing) !== JSON.stringify(row)) {
+        this.put('revlog', row);
+        existingByEventId.set(row.eventId, row);
+        materialized = true;
+      }
+    }
+    return materialized;
   }
 
   // ---------- time ----------
@@ -1834,9 +1883,11 @@ export class Collection {
     // records one manual 'delete' event, in card-UID order, so the delete
     // syncs to other devices and no later review resurrects the card. The
     // card's review events and revlog rows are preserved as history.
+    // Duplicate ids are removed first, so one card never records two
+    // delete events (and two Manual revlog rows) for the same card.
     // Note and content edits are record changes outside the event log: they
     // do not affect replay, and a delete never carries note content.
-    const cards = cardIds
+    const cards = [...new Set(cardIds)]
       .map((id) => this.cards.get(id))
       .filter((c): c is Card => !!c)
       .sort((a, b) => a.uid.localeCompare(b.uid));
