@@ -974,7 +974,7 @@ export class Collection {
   /** What each rating would do; null for preview-mode cards. */
   previews(card: Card): Record<Rating, Outcome> | null {
     if (this.isPreviewCard(card)) return null;
-    return nextStates(card, this.schedContext(card));
+    return nextStates(card, this.schedContext(card), this.revlogByCard.get(card.id) ?? []);
   }
 
   /**
@@ -1030,7 +1030,7 @@ export class Collection {
           return;
         }
 
-        const outcome = nextStates(card, this.schedContext(card))[rating];
+        const outcome = nextStates(card, this.schedContext(card), this.revlogByCard.get(card.id) ?? [])[rating];
         let next = outcome.card;
         if (next.odid !== undefined) {
           next.odue = undefined;
@@ -1509,7 +1509,13 @@ export class Collection {
     const w = normalizeWeights(conf.fsrsParams);
     // Same historical-retention rule as nextStates: the SM-2 fallback derives state with
     // historical retention (default 0.9), not desired retention.
-    const mem = currentMemory(c, w, conf.historicalRetention ?? 0.9);
+    const mem = currentMemory(
+      c,
+      w,
+      conf.historicalRetention ?? 0.9,
+      this.revlogByCard.get(c.id) ?? [],
+      { today: this.today, rolloverHour: this.settings.rolloverHour },
+    );
     if (!mem) return undefined;
     const elapsed = elapsedDays(c, { today: this.today, rolloverHour: this.settings.rolloverHour });
     return retrievability(w, elapsed, mem.stability);

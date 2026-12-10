@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { type Card, CardState, type DeckConfig, RevlogType } from '../src/core/types';
+import { type Card, CardState, type DeckConfig, type Revlog, RevlogType } from '../src/core/types';
 import { DEFAULT_W, memoryFromSm2, nextMemoryState } from '../src/core/fsrs';
 import {
   DEFAULT_CONFIG,
@@ -7,6 +7,7 @@ import {
   fsrsAllowShortTerm,
   fuzzRange,
   isLeech,
+  memoryFromRevlog,
   nextStates,
   type SchedContext,
   stepOutcome,
@@ -59,6 +60,22 @@ function reviewCard(ivl: number, ease = 2.5, daysSinceReview = ivl, patch: Parti
     lastReview: dayStart(TODAY - daysSinceReview, ROLL) + 3_600_000,
     ...patch,
   });
+}
+
+function reviewLog(id: number, patch: Partial<Revlog> = {}): Revlog {
+  return {
+    id,
+    eventId: `legacy-${id}`,
+    v: 1,
+    cardId: 1,
+    ease: 3,
+    ivl: 1,
+    lastIvl: 1,
+    factor: 2500,
+    time: 0,
+    type: RevlogType.Review,
+    ...patch,
+  };
 }
 
 describe('day numbers', () => {
@@ -247,6 +264,86 @@ describe('FSRS', () => {
     const expected = nextMemoryState(DEFAULT_W, memoryFromSm2(DEFAULT_W, 100, 2.5, 0.9), 100, 3);
     expect(s[3].card.stability).toBeCloseTo(expected.stability, 4);
     expect(s[3].card.difficulty).toBeCloseTo(expected.difficulty, 4);
+  });
+
+  it('replays a truncated review history using Anki memory-state fixtures', () => {
+    // fsrs/memory_state.rs: a 100-day SM-2 review seeds the state, then a
+    // review 99 days later updates it to these FSRS-6 values.
+    const logs = [
+      reviewLog(NOW - 99 * 86_400_000, { ivl: 100 }),
+      reviewLog(NOW, { ivl: 1 }),
+    ];
+    const state = memoryFromRevlog(logs, DEFAULT_W, 0.9, TODAY, ROLL);
+    expect(state?.stability).toBeCloseTo(248.9251, 3);
+    expect(state?.difficulty).toBeCloseTo(4.9938006, 3);
+  });
+
+  it('recovers FSRS difficulty from the shifted revlog factor', () => {
+    const state = memoryFromRevlog(
+      [reviewLog(NOW, { ivl: 100, factor: 600 })],
+      DEFAULT_W,
+      0.9,
+      TODAY,
+      ROLL,
+    );
+    expect(state?.stability).toBeCloseTo(100, 4);
+    expect(state?.difficulty).toBeCloseTo(5.5, 4);
+  });
+
+  it('uses replayed history when scheduling a migrated review card', () => {
+    const logs = [
+      reviewLog(NOW - 99 * 86_400_000, { ivl: 100 }),
+      reviewLog(NOW, { ivl: 1 }),
+    ];
+    const previous = memoryFromRevlog(logs, DEFAULT_W, 0.9, TODAY, ROLL)!;
+    const expected = nextMemoryState(DEFAULT_W, previous, 0, 3);
+    const card = reviewCard(100, 2.5, 0, { lastReview: NOW });
+    const actual = nextStates(card, ctx({ scheduler: 'fsrs' }), logs)[3].card;
+    expect(actual.stability).toBeCloseTo(expected.stability, 6);
+    expect(actual.difficulty).toBeCloseTo(expected.difficulty, 6);
+  });
+
+  it('replays from the most recent learning sequence instead of older reviews', () => {
+    const logs = [
+      reviewLog(NOW - 30 * 86_400_000, { ivl: 30 }),
+      reviewLog(NOW - 10 * 86_400_000, { type: RevlogType.Learn, ease: 1, ivl: -60 }),
+      reviewLog(NOW, { ivl: 10 }),
+    ];
+    const initial = nextMemoryState(DEFAULT_W, null, 0, 1);
+    const expected = nextMemoryState(DEFAULT_W, initial, 10, 3);
+    const actual = memoryFromRevlog(logs, DEFAULT_W, 0.9, TODAY, ROLL);
+    expect(actual?.stability).toBeCloseTo(expected.stability, 6);
+    expect(actual?.difficulty).toBeCloseTo(expected.difficulty, 6);
+  });
+
+  it('treats a reset as a history boundary and skips manual/filtered entries', () => {
+    const logs = [
+      reviewLog(NOW - 100 * 86_400_000, { ivl: 100 }),
+      reviewLog(NOW - 50 * 86_400_000, { ease: 0, ivl: 0, factor: 0, type: RevlogType.Manual }),
+      reviewLog(NOW - 20 * 86_400_000, { ease: 3, ivl: 20, factor: 2500, type: RevlogType.Filtered }),
+      reviewLog(NOW, { ivl: 30 }),
+    ];
+    const expected = memoryFromSm2(DEFAULT_W, 30, 2.5, 0.9);
+    const actual = memoryFromRevlog(logs, DEFAULT_W, 0.9, TODAY, ROLL);
+    expect(actual?.stability).toBeCloseTo(expected.stability, 6);
+    expect(actual?.difficulty).toBeCloseTo(expected.difficulty, 6);
+    expect(
+      memoryFromRevlog(
+        [reviewLog(NOW, { ease: 3, type: RevlogType.Filtered })],
+        DEFAULT_W,
+        0.9,
+        TODAY,
+        ROLL,
+      ),
+    ).toBeNull();
+  });
+
+  it('does not use history before a reset when no post-reset review exists', () => {
+    const logs = [
+      reviewLog(NOW - 100 * 86_400_000, { ivl: 100 }),
+      reviewLog(NOW, { ease: 0, ivl: 0, factor: 0, type: RevlogType.Manual }),
+    ];
+    expect(memoryFromRevlog(logs, DEFAULT_W, 0.9, TODAY, ROLL)).toBeNull();
   });
 
   it('lapse with no relearn steps and a sub-day FSRS interval stays in relearning due in hours', () => {

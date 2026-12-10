@@ -1,4 +1,4 @@
-import { type Card, CardState, type DeckConfig, type Rating, RevlogType, type SchedulerKind } from './types';
+import { type Card, CardState, type DeckConfig, type Rating, type Revlog, RevlogType, type SchedulerKind } from './types';
 import { dayOf, dayStart } from './time';
 import { intervalFor, memoryFromSm2, type MemoryState, nextMemoryState, normalizeWeights } from './fsrs';
 
@@ -99,9 +99,108 @@ export function elapsedDays(card: Card, ctx: Pick<SchedContext, 'today' | 'rollo
   return Math.max(0, ctx.today - dayOf(card.lastReview, ctx.rolloverHour));
 }
 
-/** The card's current FSRS memory state, approximating one from SM-2 data if it has none. */
-export function currentMemory(card: Card, w: readonly number[], retention: number): MemoryState | null {
+/**
+ * Reconstructs the FSRS memory state using Anki's revlog rules.
+ *
+ * A complete history starts at the first entry in the most recent learning
+ * sequence. When learning history is absent or truncated, the first
+ * interday user review seeds a starting state from its interval and factor;
+ * later reviews are replayed from that state. Manual and filtered entries
+ * are excluded. A manual entry with factor 0 is a reset boundary.
+ */
+export function memoryFromRevlog(
+  revlogs: readonly Revlog[],
+  w: readonly number[],
+  retention: number,
+  today: number,
+  rolloverHour: number,
+): MemoryState | null {
+  if (!revlogs.length) return null;
+  const ordered = [...revlogs].sort((a, b) => a.id - b.id);
+  let firstLearning = -1;
+  let firstInterday = -1;
+
+  // Work backwards to find the most recent learning sequence, or the first
+  // usable interday review when the learning portion of the log is missing.
+  for (let i = ordered.length - 1; i >= 0; i--) {
+    const entry = ordered[i];
+    if (entry.type === RevlogType.Filtered) continue;
+    const hasRating = entry.ease >= 1 && entry.ease <= 4;
+
+    if (hasRating && (entry.ivl >= 1 || entry.ivl <= -86400)) firstInterday = i;
+
+    if (hasRating && entry.type === RevlogType.Learn) {
+      firstLearning = i;
+      continue;
+    }
+
+    if (entry.type === RevlogType.Manual && entry.factor === 0) {
+      // Forget/reset invalidates earlier history. Preserve only reviews after
+      // the reset; if none exist, there is no memory state to reconstruct.
+      if (firstLearning >= 0 || firstInterday >= 0) break;
+      return null;
+    }
+
+    if (firstLearning >= 0) break;
+  }
+
+  let state: MemoryState | null = null;
+  let replayFrom: number;
+  if (firstLearning >= 0) {
+    replayFrom = firstLearning;
+  } else if (firstInterday >= 0) {
+    const first = ordered[firstInterday];
+    const easeFactor = first.factor === 0 ? 2.5 : first.factor / 1000;
+    state = memoryFromSm2(w, Math.max(first.ivl, 1), easeFactor, retention);
+    // FSRS stores shifted difficulty in factor (100–1100); SM-2 ease
+    // factors are above that range. Recover D from Anki's shifted value.
+    if (easeFactor <= 1.1) {
+      state.difficulty = (easeFactor - 0.1) * 9 + 1;
+    }
+    replayFrom = firstInterday + 1;
+  } else {
+    return null;
+  }
+
+  // A truncated history's first interday review is represented by the
+  // starting state, but its timestamp still anchors the next review's delta.
+  let previousElapsed: number | undefined =
+    firstLearning >= 0
+      ? undefined
+      : Math.max(0, today - dayOf(ordered[firstInterday].id, rolloverHour));
+  for (const entry of ordered.slice(replayFrom)) {
+    // Filtered, manual, and rescheduled rows do not participate in FSRS
+    // memory replay. Only actual user ratings in normal queues are included.
+    if (
+      entry.ease < 1 ||
+      entry.ease > 4 ||
+      (entry.type !== RevlogType.Learn &&
+        entry.type !== RevlogType.Review &&
+        entry.type !== RevlogType.Relearn)
+    ) {
+      continue;
+    }
+    const elapsed = Math.max(0, today - dayOf(entry.id, rolloverHour));
+    const delta = previousElapsed === undefined ? 0 : Math.max(0, previousElapsed - elapsed);
+    state = nextMemoryState(w, state, delta, entry.ease);
+    previousElapsed = elapsed;
+  }
+  return state;
+}
+
+/** The card's current FSRS memory state, replaying history before the SM-2 fallback. */
+export function currentMemory(
+  card: Card,
+  w: readonly number[],
+  retention: number,
+  revlogs: readonly Revlog[] = [],
+  timing?: Pick<SchedContext, 'today' | 'rolloverHour'>,
+): MemoryState | null {
   if (card.stability && card.difficulty) return { stability: card.stability, difficulty: card.difficulty };
+  if (timing) {
+    const replayed = memoryFromRevlog(revlogs, w, retention, timing.today, timing.rolloverHour);
+    if (replayed) return replayed;
+  }
   if (card.state === CardState.Review || card.state === CardState.Relearning) {
     return memoryFromSm2(w, card.ivl, card.ease, retention);
   }
@@ -130,7 +229,7 @@ export function fsrsAllowShortTerm(scheduler: SchedulerKind, params: readonly nu
 }
 
 /** Computes what each of the four ratings would do to the card. */
-export function nextStates(card: Card, ctx: SchedContext): Record<Rating, Outcome> {
+export function nextStates(card: Card, ctx: SchedContext, revlogs: readonly Revlog[] = []): Record<Rating, Outcome> {
   const { conf, now, today } = ctx;
   const fsrs = ctx.scheduler === 'fsrs';
   const w = normalizeWeights(conf.fsrsParams);
@@ -141,7 +240,7 @@ export function nextStates(card: Card, ctx: SchedContext): Record<Rating, Outcom
   // The SM-2 fallback derives state with the config's historical retention, as Anki does
   // (`set_memory_state` passes `historical_retention`, default 0.9) — not desired
   // retention, which only drives the intervals below. Older stored configs lack the field.
-  const prevMem = currentMemory(card, w, conf.historicalRetention ?? 0.9);
+  const prevMem = currentMemory(card, w, conf.historicalRetention ?? 0.9, revlogs, ctx);
   const mems = Object.fromEntries(
     RATINGS.map((g) => [g, nextMemoryState(w, card.state === CardState.New ? null : prevMem, elapsed, g)]),
   ) as Record<Rating, MemoryState>;
