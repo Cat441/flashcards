@@ -51,6 +51,7 @@ function compareEvents(a: ReviewEvent, b: ReviewEvent): number {
   return (
     a.occurredAt - b.occurredAt ||
     a.deviceId.localeCompare(b.deviceId) ||
+    a.deviceSequence - b.deviceSequence ||
     a.eventId.localeCompare(b.eventId)
   );
 }
@@ -92,6 +93,12 @@ function manualResult(card: Card, event: ReviewEvent): Card {
         step: 0,
         mod: event.occurredAt,
       };
+    case 'patch':
+      return {
+        ...card,
+        ...manual.patch,
+        mod: event.occurredAt,
+      };
   }
 }
 
@@ -117,6 +124,7 @@ function recomputeReview(card: Card, event: ReviewEvent): { card: Card; revlog: 
   if (outcome.leech && sched.conf.leechAction === 'suspend') next.suspended = true;
 
   const template = event.result.revlog;
+  if (!template) throw new Error(`Review event ${event.eventId} has no revlog result.`);
   const factor =
     sched.scheduler === 'fsrs' && next.difficulty !== undefined
       ? Math.round(difficultyShifted(next.difficulty) * 1000)
@@ -167,7 +175,7 @@ export function replayReviewEvents(
   const minBaseRev = Math.min(...events.map((event) => event.baseRev));
   const baseCandidates = events
     .filter((event) => event.baseRev === minBaseRev)
-    .sort((a, b) => a.deviceId.localeCompare(b.deviceId) || a.eventId.localeCompare(b.eventId));
+    .sort((a, b) => a.deviceId.localeCompare(b.deviceId) || a.deviceSequence - b.deviceSequence || a.eventId.localeCompare(b.eventId));
   const baseline = baseCandidates[0].baseState;
   if (baseCandidates.some((event) => !sameSchedulingState(event.baseState, baseline))) {
     throw new ReplayBaseConflictError(localCard.uid, minBaseRev);
@@ -181,31 +189,33 @@ export function replayReviewEvents(
     const previous = card;
     const baseMatches = event.baseRev === previous.rev && sameSchedulingState(previous, event.baseState);
     let next: Card;
-    let revlog: Revlog;
+    let revlog: Revlog | undefined;
 
     if (baseMatches) {
       next = applySnapshot(previous, event.result.card, homeDeckId);
-      revlog = { ...event.result.revlog };
+      revlog = event.result.revlog ? { ...event.result.revlog } : undefined;
     } else if (event.kind === 'review') {
       const recomputed = recomputeReview(previous, event);
       next = recomputed.card;
       revlog = recomputed.revlog;
     } else {
       next = manualResult(previous, event);
-      revlog = { ...event.result.revlog };
+      revlog = event.result.revlog ? { ...event.result.revlog } : undefined;
     }
 
     next.rev = previous.rev + 1;
     next.mod = event.occurredAt;
-    revlog.id = event.result.revlog.id;
-    revlog.cardId = localCard.id;
-    revlog.occurredAt = event.occurredAt;
-    revlog.eventId = event.eventId;
-    revlog.deviceId = event.deviceId;
-    revlog.deviceSequence = event.deviceSequence;
-    revlog.v = event.result.revlog.v;
+    if (revlog) {
+      revlog.id = event.result.revlog!.id;
+      revlog.cardId = localCard.id;
+      revlog.occurredAt = event.occurredAt;
+      revlog.eventId = event.eventId;
+      revlog.deviceId = event.deviceId;
+      revlog.deviceSequence = event.deviceSequence;
+      revlog.v = event.result.revlog!.v;
+      revlogs.push(revlog);
+    }
     card = next;
-    revlogs.push(revlog);
   }
 
   return { card, revlogs, eventIds: events.map((event) => event.eventId) };
