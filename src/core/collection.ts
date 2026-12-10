@@ -678,7 +678,7 @@ export class Collection {
       const patch: Extract<NonNullable<ReviewEvent['manual']>, { action: 'patch' }>['patch'] = {};
       for (const field of patchFields) {
         if (event.result.card[field] !== compensated[field]) {
-          (patch as Record<string, unknown>)[field] = compensated[field];
+          (patch as Record<string, unknown>)[field] = compensated[field] === undefined ? null : compensated[field];
         }
       }
       this.recordManualEvent(event.result.card, this.cards.get(compensated.id)!, { action: 'patch', patch }, now);
@@ -909,7 +909,7 @@ export class Collection {
           this.recordManualEvent(
             baseState,
             this.cards.get(c.id)!,
-            { action: 'patch', patch: { buried: 0, buriedDay: undefined } },
+            { action: 'patch', patch: { buried: 0, buriedDay: null } },
             now,
           );
         }
@@ -1551,7 +1551,7 @@ export class Collection {
           'difficulty', 'lastReview', 'suspended', 'buried', 'buriedDay', 'flag',
         ] as const) {
           if (baseState[field] !== resultCard[field]) {
-            (patch as Record<string, unknown>)[field] = resultCard[field];
+            (patch as Record<string, unknown>)[field] = resultCard[field] === undefined ? null : resultCard[field];
           }
         }
         const oldDeckUid = this.decks.get(baseState.odid ?? baseState.deckId)?.uid;
