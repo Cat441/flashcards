@@ -140,6 +140,22 @@ describe('deterministic review replay', () => {
     expect(replay.revlogs.map((row) => row.eventId)).toEqual(['event-1', 'event-2']);
   });
 
+  it('preserves per-device causal order when the wall clock moves backwards', () => {
+    const base = card();
+    const first = reviewEvent(base, 3, 'device-a', 1, NOW + 2_000, 'event-first');
+    const second = reviewEvent(
+      { ...first.result.card, rev: first.result.card.rev },
+      2,
+      'device-a',
+      2,
+      NOW + 1_000,
+      'event-second',
+    );
+    const replay = replayReviewEvents(base, [second, first], 20);
+    expect(replay.eventIds).toEqual(['event-first', 'event-second']);
+    expect(replay.card.rev).toBe(base.rev + 2);
+  });
+
   it('preserves revision gaps caused by local-only card placement changes', () => {
     const base = card();
     const first = reviewEvent(base, 3, 'device-a', 1, NOW + 1_000, 'event-1');
