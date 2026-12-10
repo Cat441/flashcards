@@ -85,12 +85,14 @@ function manualResult(card: Card, event: ReviewEvent): Card {
         step: 0,
         mod: event.occurredAt,
       };
-    case 'patch':
-      return {
-        ...card,
-        ...manual.patch,
-        mod: event.occurredAt,
-      };
+    case 'patch': {
+      const next = { ...card } as Card & Record<string, unknown>;
+      for (const [field, value] of Object.entries(manual.patch)) {
+        if (value === null) delete next[field];
+        else next[field] = value;
+      }
+      return { ...next, mod: event.occurredAt };
+    }
   }
 }
 
