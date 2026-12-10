@@ -22,6 +22,14 @@ if (!readFileSync('dist/index.html', 'utf8').includes('http-equiv="Content-Secur
   console.error('Refusing to ship dist/index.html without a Content-Security-Policy meta tag.');
   process.exit(1);
 }
+const appBundles = readdirSync('dist/assets').filter((name) => name.endsWith('.js'));
+const appText = appBundles.map((name) => readFileSync(join('dist/assets', name), 'utf8')).join('\n');
+for (const required of ['Copyright © 2026 Steven Farless', 'GNU GPL v3.0 license', 'THIRD_PARTY_NOTICES.md']) {
+  if (!appText.includes(required)) {
+    console.error(`Refusing to ship without the in-app legal notice: ${required}`);
+    process.exit(1);
+  }
+}
 const manifestPath = 'dist/manifest.webmanifest';
 if (!existsSync(manifestPath)) {
   console.error('Refusing to ship without a generated PWA manifest.');
@@ -30,6 +38,10 @@ if (!existsSync(manifestPath)) {
 const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
 if (!manifest.id || !manifest.scope || !manifest.start_url || !Array.isArray(manifest.categories)) {
   console.error('PWA manifest is missing its id, scope, start_url, or categories.');
+  process.exit(1);
+}
+if (manifest.name !== 'Flashcards' || manifest.short_name !== 'Flashcards') {
+  console.error('PWA manifest contains an unexpected product name.');
   process.exit(1);
 }
 if (manifest.theme_color !== '#f6f7f9') {

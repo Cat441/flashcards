@@ -1,12 +1,12 @@
-# Anki Flashcards Web
+# Flashcards
 
-An open-source spaced repetition app that runs entirely in the browser. It is modeled on
-AnkiMobile: hierarchical decks, the same study flow and rating buttons, Anki search syntax,
-FSRS scheduling. It installs as a PWA on iOS, Android and desktop and works offline.
+An open-source spaced repetition app that runs entirely in the browser. It supports Anki package
+imports and familiar spaced-repetition workflows, including hierarchical decks, rating buttons,
+Anki search syntax and FSRS scheduling. It installs as a PWA on iOS, Android and desktop and works offline.
 
-Live at **https://stevenfarless.github.io/anki-flashcards-web/**.
+Live at **https://stevenfarless.github.io/flashcards/**.
 
-This fork runs local-only from static hosting: your collection lives in IndexedDB in your
+The app runs locally from static hosting: your collection lives in IndexedDB in your
 browser, and you import your own files. No card content ships with the app or the repository.
 Multi-user accounts and sync (Firebase Auth and Firestore) are planned; until then there is
 no sync between devices.
@@ -114,7 +114,8 @@ npm run build      # outputs dist/ and fails if any deck data file ended up in i
 
 The stack is Vite, Preact and TypeScript. The other dependencies are sql.js (reading SQLite in
 the browser), fflate and fzstd (unpacking Anki packages), idb and DOMPurify. ts-fsrs is a dev
-dependency, used only to cross-check the FSRS port.
+dependency, used only to cross-check the FSRS implementation. See THIRD_PARTY_NOTICES.md for
+upstream attribution and license information.
 
 ```
 src/core/       data model, FSRS + SM-2 scheduler, search parser, collection store, stats, optimizer
@@ -133,7 +134,7 @@ This fork deploys to GitHub Pages. Two workflows run on every push to `main`:
 - `Deploy to GitHub Pages` (`.github/workflows/pages.yml`): builds and publishes `dist/`.
 
 To deploy your own copy, fork the repo, enable GitHub Pages with the source set to GitHub
-Actions, and push to `main`. The Vite `base` is set to `/anki-flashcards-web/` for project
+Actions, and push to `main`. The Vite `base` is set to `/flashcards/` for this repository's project
 Pages; adjust it if you deploy under a different path.
 
 The app runs local-only from static hosting: when no backend serves the app, the `/api` calls
@@ -173,6 +174,8 @@ app.
 
 ## License
 
-This project is licensed under the GNU General Public License v3.0. See LICENSE for the full text.
-
-Portions originating from the upstream project remain under their original MIT license; see LICENSE-MIT.
+This project's original contributions are licensed under the GNU General Public License v3.0 only.
+See LICENSE for the full text. Portions retained from the original MIT-licensed upstream project
+remain under that license; see LICENSE-MIT. Third-party source attributions and applicable
+licenses are documented in THIRD_PARTY_NOTICES.md. Anki is a separate project; this application
+is independently developed and is not affiliated with or endorsed by Ankitects.

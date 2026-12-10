@@ -17,7 +17,7 @@ export default defineConfig({
       manifest: {
         id: './',
         scope: './',
-        name: 'Anki Flashcards Web',
+        name: 'Flashcards',
         short_name: 'Flashcards',
         description: 'Spaced repetition flashcards (FSRS / SM-2) that run entirely in your browser.',
         categories: ['education', 'productivity'],

@@ -265,11 +265,22 @@ export function SettingsScreen(props: { onShowTutorial: () => void }) {
             Erase local data
           </button>
         </div>
+        <div class="group-title">Legal</div>
+        <div class="group">
+          <div class="row static">
+            <div class="grow">
+              <div>Copyright © 2026 Steven Farless</div>
+              <div class="muted" style="font-size:12px">This application is provided without warranty. You may copy, modify, and convey GPL-licensed portions under the GNU GPL v3.0 terms. The license is linked below.</div>
+            </div>
+          </div>
+          <Row href="https://github.com/stevenfarless/flashcards/blob/main/LICENSE" chevron>GNU GPL v3.0 license</Row>
+          <Row href="https://github.com/stevenfarless/flashcards/blob/main/THIRD_PARTY_NOTICES.md" chevron>Third-party notices and licenses</Row>
+        </div>
         <p class="center muted" style="font-size:13px">
           {col.cards.size} cards · {col.notes.size} notes · {col.revlog.size} reviews
           <br />
           Open source ·{' '}
-          <a href="https://github.com/stevenfarless/anki-flashcards-web" target="_blank" rel="noopener">
+          <a href="https://github.com/stevenfarless/flashcards" target="_blank" rel="noopener">
             GitHub
           </a>
         </p>
