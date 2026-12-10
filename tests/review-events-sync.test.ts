@@ -585,7 +585,8 @@ describe('daily counter reconciliation (SYNC_TEST_PLAN §3.2/§3.3)', () => {
     // undo patch; it must not count again when the log is replayed.
     const review = [...col.events.values()].find((e) => e.kind === 'review')!;
     const patch = [...col.events.values()].find((e) => e.manual?.action === 'patch');
-    expect(patch?.manual?.undoOfEventId).toBe(review.eventId);
+    const undoOf = patch?.manual?.action === 'patch' ? patch.manual.undoOfEventId : undefined;
+    expect(undoOf).toBe(review.eventId);
 
     await col.replayStoredEvents();
     expect(col.decks.get(deck.id)!.today?.newDone).toBe(0);
