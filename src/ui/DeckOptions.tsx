@@ -212,13 +212,13 @@ export function DeckOptions({ deckId }: { deckId: number }) {
             <div class="group-title">FSRS</div>
             <div class="group">
               <NumberRow
-                label="Desired retention"
-                sub={`Lower = fewer reviews, more forgetting. ${Math.round(conf.desiredRetention * 100)}%`}
-                value={conf.desiredRetention}
-                min={0.7}
-                max={0.99}
-                step={0.01}
-                onChange={(desiredRetention) => set({ desiredRetention })}
+                label="Desired retention (%)"
+                sub="Lower = fewer reviews, more forgetting."
+                value={Math.round(conf.desiredRetention * 100)}
+                min={70}
+                max={99}
+                step={1}
+                onChange={(percent) => set({ desiredRetention: percent / 100 })}
               />
               <NumberRow label="Maximum interval (days)" value={conf.maxIvl} min={1} max={36500} onChange={(maxIvl) => set({ maxIvl })} />
               <div class="row static" style="display:block">
