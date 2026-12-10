@@ -167,7 +167,7 @@ describe('siblings, undo, leeches, filtered decks', () => {
     expect(col.cards.get(c2.id)!.buried).toBe(0);
   });
 
-  it('undo restores the card, revlog and daily counters', async () => {
+  it('undo appends compensation, preserves revlog and restores daily counters', async () => {
     const { col, deck } = await make(2);
     const s = col.startSession(deck.id);
     const n = col.nextCard(s);
@@ -177,8 +177,15 @@ describe('siblings, undo, leeches, filtered decks', () => {
     expect(col.revlog.size).toBe(1);
     const entry = col.undo();
     expect(entry?.cardId).toBe(n.card.id);
-    expect(col.cards.get(n.card.id)).toEqual(before);
-    expect(col.revlog.size).toBe(0);
+    expect(col.cards.get(n.card.id)).toMatchObject({
+      state: before?.state,
+      due: before?.due,
+      ivl: before?.ivl,
+      reps: before?.reps,
+      rev: (before?.rev ?? 0) + 2,
+    });
+    expect(col.revlog.size).toBe(1);
+    expect(col.events.size).toBe(2);
     expect(col.counts(deck.id).new).toBe(2);
   });
 
@@ -687,9 +694,11 @@ describe('UUID review/event identity', () => {
     col.answer(n.card.id, 3, 1000, s, 'tap-1');
     expect(col.revlog.size).toBe(1);
     col.undo();
-    expect(col.revlog.size).toBe(0);
-    col.answer(n.card.id, 3, 1000, s, 'tap-1');
     expect(col.revlog.size).toBe(1);
+    expect(col.events.size).toBe(2);
+    col.answer(n.card.id, 3, 1000, s, 'tap-1');
+    expect(col.revlog.size).toBe(2);
+    expect(col.events.size).toBe(3);
   });
 
   it('gives every new entity a uid and every new revlog row an eventId', async () => {
@@ -856,12 +865,14 @@ describe('flush on answer (durability)', () => {
     const entry = col.undo();
     expect(entry?.cardId).toBe(cardId);
     expect(col.cards.get(cardId)!.state).toBe(CardState.New);
-    expect(col.revlog.size).toBe(0);
+    expect(col.revlog.size).toBe(1);
+    expect(col.events.size).toBe(2);
     await col.flush();
     const col2 = new Collection(p);
     col2.clock = () => T0;
     await col2.load();
-    expect(col2.revlog.size).toBe(0);
+    expect(col2.revlog.size).toBe(1);
+    expect(col2.events.size).toBe(2);
     expect(col2.cards.get(cardId)!.state).toBe(CardState.New);
     expect(col2.counts(deck.id).new).toBe(1);
   });
