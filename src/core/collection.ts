@@ -667,7 +667,12 @@ export class Collection {
       'state', 'due', 'ivl', 'ease', 'reps', 'lapses', 'step', 'stability',
       'difficulty', 'lastReview', 'suspended', 'buried', 'buriedDay', 'flag',
     ] as const;
+    const latestByCard = new Map<string, ReviewEvent>();
     for (const event of createdEvents) {
+      const prior = latestByCard.get(event.cardUid);
+      if (!prior || event.deviceSequence > prior.deviceSequence) latestByCard.set(event.cardUid, event);
+    }
+    for (const event of latestByCard.values()) {
       const restored = this.cards.get(event.baseState.id);
       if (!restored) continue;
       const now = this.clock();
