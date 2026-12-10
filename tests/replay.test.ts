@@ -140,6 +140,16 @@ describe('deterministic review replay', () => {
     expect(replay.revlogs.map((row) => row.eventId)).toEqual(['event-1', 'event-2']);
   });
 
+  it('preserves revision gaps caused by local-only card placement changes', () => {
+    const base = card();
+    const first = reviewEvent(base, 3, 'device-a', 1, NOW + 1_000, 'event-1');
+    const gappedBase = { ...first.result.card, rev: base.rev + 2 };
+    const second = reviewEvent(gappedBase, 2, 'device-a', 2, NOW + 2_000, 'event-2');
+    const replay = replayReviewEvents(base, [first, second], 20);
+    expect(replay.card.rev).toBe(gappedBase.rev + 1);
+    expect(replay.eventIds).toEqual(['event-1', 'event-2']);
+  });
+
   it('deduplicates repeated delivery by eventId', () => {
     const base = card();
     const event = reviewEvent(base, 3, 'device-a', 1, NOW + 1_000, 'same-event');
