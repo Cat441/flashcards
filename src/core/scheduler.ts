@@ -108,25 +108,35 @@ export function constrainedIvl(
 
 type StepResult = { kind: 'step'; step: number; mins: number } | { kind: 'graduate'; easy: boolean };
 
-/** Anki's (re)learning step rules. */
+const DAY_SECS = 86_400;
+
+function stepSecs(mins: number): number {
+  return Math.max(0, Math.floor(mins * 60));
+}
+
+function maybeRoundInDays(secs: number): number {
+  return secs > DAY_SECS ? Math.round(secs / DAY_SECS) * DAY_SECS : secs;
+}
+
+/** Anki-compatible learning/relearning step transitions using integer seconds. */
 export function stepOutcome(steps: number[], current: number, g: Rating): StepResult {
   if (steps.length === 0) return { kind: 'graduate', easy: g === 4 };
   const cur = Math.min(current, steps.length - 1);
+  const asMins = (secs: number) => secs / 60;
   switch (g) {
     case 1:
-      return { kind: 'step', step: 0, mins: steps[0] };
+      return { kind: 'step', step: 0, mins: asMins(stepSecs(steps[0])) };
     case 2: {
-      let mins: number;
-      if (cur === 0) {
-        mins = steps.length > 1 ? (steps[0] + steps[1]) / 2 : Math.min(steps[0] * 1.5, steps[0] + 1440);
-      } else {
-        mins = steps[cur];
-      }
-      return { kind: 'step', step: cur, mins };
+      const currentSecs = stepSecs(steps[cur]);
+      if (cur !== 0) return { kind: 'step', step: cur, mins: asMins(currentSecs) };
+      const hardSecs = steps.length > 1
+        ? Math.floor((currentSecs + stepSecs(steps[1])) / 2)
+        : Math.min(Math.floor((currentSecs * 3) / 2), currentSecs + DAY_SECS);
+      return { kind: 'step', step: cur, mins: asMins(maybeRoundInDays(hardSecs)) };
     }
     case 3:
       if (cur + 1 >= steps.length) return { kind: 'graduate', easy: false };
-      return { kind: 'step', step: cur + 1, mins: steps[cur + 1] };
+      return { kind: 'step', step: cur + 1, mins: asMins(stepSecs(steps[cur + 1])) };
     case 4:
       return { kind: 'graduate', easy: true };
   }
