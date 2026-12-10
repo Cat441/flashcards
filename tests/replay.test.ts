@@ -149,12 +149,12 @@ describe('deterministic review replay', () => {
     expect(replay.card.rev).toBe(2);
   });
 
-  it('uses device ID and event ID as deterministic tie-breakers for equal timestamps', () => {
+  it('uses device ID and per-device sequence as deterministic tie-breakers for equal timestamps', () => {
     const base = card();
     const a = reviewEvent(base, 3, 'device-a', 1, NOW + 1_000, 'event-z');
     const b = reviewEvent(base, 2, 'device-a', 2, NOW + 1_000, 'event-a');
     const replay = replayReviewEvents(base, [a, b], 20);
-    expect(replay.eventIds).toEqual(['event-a', 'event-z']);
+    expect(replay.eventIds).toEqual(['event-z', 'event-a']);
   });
 
   it('rejects inconsistent base snapshots at the same base revision', () => {
