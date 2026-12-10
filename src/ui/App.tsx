@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'preact/hooks';
-import { useRoute, useToast, applyTheme, col, navigate, toast, useCol, useSession } from './state';
+import { useRoute, useToast, applyTheme, col, navigate, toast, useAddCardSheet, useCol, useSession } from './state';
 import { Icon } from './components';
 import { AuthScreen } from './Auth';
 import { DeckList } from './DeckList';
@@ -15,6 +15,7 @@ import { CustomStudy, FilteredDeckEditor } from './Filtered';
 import { NotetypeEditor, NotetypesScreen, TagsScreen } from './Manage';
 import { CardInfo } from './CardInfo';
 import { Stats } from './Stats';
+import { CardSheet } from './sheets';
 
 const TABS = [
   { path: '', icon: 'decks', label: 'Decks' },
@@ -46,6 +47,8 @@ function focusBrowseSearch() {
 
 function Sidebar({ head, due }: { head: string | undefined; due: number }) {
   const roots = col.deckTree();
+  // The search shortcut is Cmd+K on Mac, Ctrl+K everywhere else.
+  const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform ?? '');
   return (
     <aside class="sidebar" aria-label="Sidebar">
       <div class="side-brand">
@@ -57,7 +60,7 @@ function Sidebar({ head, due }: { head: string | undefined; due: number }) {
       <button class="side-search" onClick={focusBrowseSearch}>
         <Icon name="browse" />
         Search cards
-        <kbd>⌘K</kbd>
+        <kbd>{isMac ? '⌘K' : 'Ctrl+K'}</kbd>
       </button>
       <nav class="side-nav" aria-label="Sections">
         {TABS.map((t) => (
@@ -80,7 +83,7 @@ function Sidebar({ head, due }: { head: string | undefined; due: number }) {
               const d = n.counts.new + n.counts.learn + n.counts.review;
               return (
                 <button class="side-deck" onClick={() => navigate(`deck/${n.deck.id}`)}>
-                  <i style={`background:${deckColor(n.deck.id)}`} />
+                  <i style={`background:${deckColor(n.deck)}`} />
                   <span>{n.label}</span>
                   {d > 0 && <b>{d}</b>}
                 </button>
@@ -110,6 +113,7 @@ export function App() {
   const snap = useSession();
   useCol();
   const [toastState, closeToast] = useToast();
+  const [addCard, closeAddCard] = useAddCardSheet();
   const [head, a, b] = route.path;
   // While signed out (Firebase configured, no account) the app shows only
   // the sign-in screen: no deck UI, so the previous account's data can
@@ -264,6 +268,11 @@ export function App() {
         )}
         {toastState && (
           <div class="toast" role="status">
+            {toastState.icon === 'check' && (
+              <span class="toast-check">
+                <Icon name="check" size={19} />
+              </span>
+            )}
             <span>{toastState.msg}</span>
             {toastState.action && (
               <button
@@ -277,6 +286,7 @@ export function App() {
             )}
           </div>
         )}
+        {addCard && <CardSheet deckId={addCard.deckId} onClose={closeAddCard} />}
       </div>
     </div>
   );

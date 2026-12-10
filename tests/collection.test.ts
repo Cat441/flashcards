@@ -127,6 +127,9 @@ describe('queues and daily limits', () => {
 
   it('finishes with learn-ahead and then reports done', async () => {
     const { col, deck } = await make(1);
+    // Learn-ahead is off by default (redesign PR 4, #110); this test
+    // exercises the learn-ahead path, so it opts in explicitly.
+    col.saveSettings({ learnAheadMins: 20 });
     const s = col.startSession(deck.id);
     let n = col.nextCard(s);
     if (n.kind !== 'card') throw new Error();

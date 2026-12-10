@@ -6,6 +6,7 @@ import { applyTheme, col, navigate, refreshStorageStatus, toast } from './ui/sta
 import { flushErrorMessage } from './core/storage';
 import { initSession, session } from './ui/session';
 import { startServerSync, stopServerSync } from './ui/sync';
+import { isManualCheckActive, setUpdateHandles } from './ui/swUpdate';
 
 async function start() {
   const root = document.getElementById('app')!;
@@ -26,10 +27,16 @@ async function start() {
   updateSW = registerSW({
     immediate: true,
     onNeedRefresh() {
+      // A manual "Check for updates" reports in its own Settings row;
+      // don't also toast over it.
+      if (isManualCheckActive()) return;
       toast('A new version is ready.', { label: 'Update', run: () => void updateSW(true) });
     },
     onOfflineReady() {
       toast('The app is ready to use offline.');
+    },
+    onRegisteredSW(_url, registration) {
+      setUpdateHandles({ registration: registration ?? null, applyUpdate: () => void updateSW(true) });
     },
   });
   // A failed flush keeps its data queued for retry (see Collection.flush),

@@ -134,6 +134,9 @@ export interface Deck {
   /** Hierarchical name with `::` separators. */
   name: string;
   configId: number;
+  /** Deck colour, one of the new-deck sheet swatches. Unset decks use the
+   * colour derived from the id (deckColor), so old decks keep their look. */
+  color?: string;
   description?: string;
   collapsed?: boolean;
   dyn?: FilteredSpec;

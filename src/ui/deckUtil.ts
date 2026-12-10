@@ -6,10 +6,12 @@ import { retentionRate, trueRetention } from '../core/stats';
 // here is computed from real review data; nothing is sampled or hard-coded.
 
 // Deck colours for tiles and the sidebar rows (same swatches as the
-// new-deck sheet in the mockup). Derived from the deck id, so a deck keeps
-// its colour across renames and devices.
+// new-deck sheet in the mockup). A deck with a stored colour keeps it;
+// otherwise the colour is derived from the deck id, so a deck keeps its
+// colour across renames and devices.
 export const DECK_COLORS = ['#5856d6', '#0e7c86', '#d96c00', '#c9346b', '#1e8a49', '#0a6ed1'];
-export const deckColor = (id: number) => DECK_COLORS[((id % DECK_COLORS.length) + DECK_COLORS.length) % DECK_COLORS.length];
+export const deckColor = (deck: { id: number; color?: string }) =>
+  deck.color ?? DECK_COLORS[((deck.id % DECK_COLORS.length) + DECK_COLORS.length) % DECK_COLORS.length];
 
 /** Cards due today in a counts object (new + learning + review). */
 export const dueOfCounts = (c: Counts): number => c.new + c.learn + c.review;

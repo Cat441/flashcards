@@ -39,7 +39,12 @@ export const DEFAULT_CONFIG_ID = 1;
 export const DEFAULT_SETTINGS: Settings = {
   scheduler: 'fsrs',
   rolloverHour: 4,
-  learnAheadMins: 20,
+  // Learn ahead is OFF by default (redesign PR 4, #110): with nothing due,
+  // study ends in the "Done for now" state with the next review time
+  // instead of silently re-showing a just-graded learning card. Users who
+  // explicitly set a value keep it — settings are stored as a partial over
+  // these defaults, so only the unset default changes.
+  learnAheadMins: 0,
   theme: 'system',
   fontScale: 1,
   showIntervals: true,
@@ -1625,8 +1630,10 @@ export class Collection {
     return out;
   }
 
-  /** Finds or creates a deck by full name, creating missing parents. */
-  getOrCreateDeck(name: string, configId = DEFAULT_CONFIG_ID): Deck {
+  /** Finds or creates a deck by full name, creating missing parents. A
+   * colour, when given, is stored on the leaf deck only; parents keep the
+   * colour derived from their id. */
+  getOrCreateDeck(name: string, configId = DEFAULT_CONFIG_ID, color?: string): Deck {
     const clean = name
       .split('::')
       .map((p) => p.trim())
@@ -1641,7 +1648,16 @@ export class Collection {
         const n = parts.slice(0, i).join('::');
         deck = this.deckByName(n);
         if (!deck) {
-          deck = { id: this.newId(), uid: newUuid(), rev: 1, v: SCHEMA_VERSION, name: n, configId, mod: this.clock() };
+          deck = {
+            id: this.newId(),
+            uid: newUuid(),
+            rev: 1,
+            v: SCHEMA_VERSION,
+            name: n,
+            configId,
+            ...(i === parts.length && color ? { color } : {}),
+            mod: this.clock(),
+          };
           this.put('decks', deck);
         }
       }

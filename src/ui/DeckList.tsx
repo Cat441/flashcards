@@ -1,6 +1,8 @@
-import { col, navigate, useCol } from './state';
+import { useState } from 'preact/hooks';
+import { col, navigate, openAddCard, useCol } from './state';
 import { useSyncStatus } from './sync';
-import { Icon, NavBar, prompt } from './components';
+import { Icon, NavBar } from './components';
+import { DeckPromptSheet } from './sheets';
 import type { DeckNode } from '../core/collection';
 import { deckColor, deckProgress, dueOfCounts, goalPercent, studiedToday } from './deckUtil';
 
@@ -81,7 +83,7 @@ function DeckRows({ nodes, depth }: { nodes: DeckNode[]; depth: number }) {
                   <Icon name="chevron" />
                 </button>
               )}
-              <span class="deck-tile" style={`background:${deckColor(n.deck.id)}`}>
+              <span class="deck-tile" style={`background:${deckColor(n.deck)}`}>
                 {n.label.charAt(0)}
               </span>
               <span class="deck-meta">
@@ -99,7 +101,7 @@ function DeckRows({ nodes, depth }: { nodes: DeckNode[]; depth: number }) {
                 <Icon name="chevron" />
               </span>
               <span class="deck-progress">
-                <i style={`width:${progress}%;background:${deckColor(n.deck.id)}`} />
+                <i style={`width:${progress}%;background:${deckColor(n.deck)}`} />
               </span>
               <button
                 class="deck-study"
@@ -135,6 +137,7 @@ function DeckRows({ nodes, depth }: { nodes: DeckNode[]; depth: number }) {
 export function DeckList() {
   useCol();
   const sync = useSyncStatus();
+  const [deckPrompt, setDeckPrompt] = useState(false);
   const tree = col.deckTree();
   const empty = col.cards.size === 0;
   // Roots aggregate their subdecks, so summing roots counts every card
@@ -158,11 +161,6 @@ export function DeckList() {
   const studied = studiedToday();
   const pct = goalPercent(studied, totalDue);
   const dateLine = new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' });
-
-  const newDeck = async () => {
-    const name = await prompt('New deck', '', { placeholder: 'Deck name (use :: for subdecks)', ok: 'Create' });
-    if (name?.trim()) col.getOrCreateDeck(name);
-  };
 
   return (
     <div class="screen">
@@ -217,7 +215,7 @@ export function DeckList() {
 
         <div class="section-head">
           <h3>Your decks</h3>
-          <button onClick={() => void newDeck()}>
+          <button onClick={() => setDeckPrompt(true)}>
             <Icon name="add" />
             New deck
           </button>
@@ -232,7 +230,7 @@ export function DeckList() {
               <button class="btn primary" onClick={() => navigate('import')}>
                 Import
               </button>
-              <button class="btn" onClick={() => navigate('add')}>
+              <button class="btn" onClick={() => openAddCard()}>
                 Add a note
               </button>
             </div>
@@ -263,6 +261,7 @@ export function DeckList() {
           </p>
         )}
       </div>
+      {deckPrompt && <DeckPromptSheet mode="new" onClose={() => setDeckPrompt(false)} />}
     </div>
   );
 }

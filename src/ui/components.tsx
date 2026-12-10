@@ -1,7 +1,7 @@
 import type { ComponentChildren, JSX } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { render } from 'preact';
-import { back, navigate } from './state';
+import { back, openAddCard } from './state';
 
 const paths: Record<string, string> = {
   decks: 'M4 6h16M4 12h16M4 18h10',
@@ -29,6 +29,16 @@ const paths: Record<string, string> = {
   list: 'M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01',
   share: 'M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8M16 6l-4-4-4 4M12 2v13',
   trash: 'M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M10 11v6M14 11v6',
+  flame: 'M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z',
+  target: 'M2 12a10 10 0 1 0 20 0 10 10 0 1 0-20 0M6 12a6 6 0 1 0 12 0 6 6 0 1 0-12 0M10 12a2 2 0 1 0 4 0 2 2 0 1 0-4 0',
+  refresh: 'M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8M21 3v5h-5M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16M8 16H3v5',
+  clock: 'M2 12a10 10 0 1 0 20 0 10 10 0 1 0-20 0M12 7v5l3.5 2',
+  cloud: 'M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z',
+  book: 'M4 19.5A2.5 2.5 0 0 1 6.5 17H20M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z',
+  moon: 'M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z',
+  bell: 'M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9M10.3 21a1.94 1.94 0 0 0 3.4 0',
+  calendar: 'M5 5h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2zM16 3v4M8 3v4M3 11h18',
+  phone: 'M8 2h8a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2zM11 18h2',
 };
 
 export function Icon({ name, size }: { name: keyof typeof paths | string; size?: number }) {
@@ -91,11 +101,12 @@ export function NavBar(props: {
     };
   }, []);
   // Screens without their own right-side actions get the global Add: a 44px
-  // circle "+" on phone, a filled "New card" pill on desktop.
+  // circle "+" on phone, a filled "New card" pill on desktop. It opens the
+  // Add-card sheet (redesign spec section 9), not the full editor route.
   const right =
     props.right ??
     (props.add === false ? null : (
-      <button class="nav-add" aria-label="Add card" onClick={() => navigate('add')}>
+      <button class="nav-add" aria-label="Add card" onClick={() => openAddCard()}>
         <Icon name="add" />
         <span class="add-text">New card</span>
       </button>
@@ -172,6 +183,7 @@ export function Sheet(props: { onClose: () => void; title?: string; label?: stri
   return (
     <div class="backdrop" onClick={(e) => e.target === e.currentTarget && props.onClose()}>
       <div class={`sheet${props.class ? ` ${props.class}` : ''}`} role="dialog" aria-label={props.label ?? props.title}>
+        <div class="grabber" />
         {props.title && <h2>{props.title}</h2>}
         {props.children}
       </div>

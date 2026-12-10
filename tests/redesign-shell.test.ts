@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { h, render } from 'preact';
 import { NavBar } from '../src/ui/components';
+import { useAddCardSheet } from '../src/ui/state';
 
 // Redesign PR 1 (shell): design tokens, solid tab bar, navbar behaviour,
 // desktop sidebar, in-flow storage note, motion. Source-level pins plus a
@@ -193,13 +194,26 @@ describe('NavBar (rendered)', () => {
     root.remove();
   });
 
-  it('navigates to Add when the nav-add is tapped', async () => {
+  it('opens the Add-card sheet when the nav-add is tapped (redesign PR 4)', async () => {
     const root = document.createElement('div');
     document.body.appendChild(root);
-    render(h(NavBar, { title: 'Decks' }), root);
+    // Probe the sheet bus the App renders from: the tap must open the
+    // sheet, not navigate to the full editor route.
+    function Probe() {
+      const [s] = useAddCardSheet();
+      return h('div', { id: 'probe' }, s ? 'open' : 'closed');
+    }
+    location.hash = '#/';
+    render(
+      h('div', null, h(NavBar, { title: 'Decks' }), h(Probe, null)),
+      root,
+    );
     await tick();
+    expect(root.querySelector('#probe')?.textContent).toBe('closed');
     (root.querySelector('.nav-add') as HTMLButtonElement).click();
-    expect(location.hash).toBe('#/add');
+    await tick();
+    expect(root.querySelector('#probe')?.textContent).toBe('open');
+    expect(location.hash).toBe('#/');
     render(null, root);
     root.remove();
   });

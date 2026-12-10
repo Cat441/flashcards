@@ -35,7 +35,7 @@ import {
   trueRetention,
 } from '../core/stats';
 import { CardState } from '../core/types';
-import { NavBar } from './components';
+import { Icon, NavBar } from './components';
 import { col, useCol } from './state';
 
 const MAX_BARS = 120;
@@ -304,7 +304,7 @@ function HeatmapChart(props: { map: ReturnType<typeof heatmap> }) {
 
 function Card(props: { title: string; desc?: string; children: ComponentChildren }) {
   return (
-    <section class="stat-card">
+    <section class="detail-card">
       <h3>{props.title}</h3>
       {props.desc && <p class="desc">{props.desc}</p>}
       {props.children}
@@ -329,6 +329,100 @@ function Seg2<T extends string>(props: { value: T; options: { id: T; label: stri
           {o.label}
         </button>
       ))}
+    </div>
+  );
+}
+
+// ---------- redesigned top (spec section 7) ----------
+
+// "14 min" style: the mockup's tile values read as words, not the compact
+// "14m" the detailed tables use.
+function fmtTileTime(ms: number): string {
+  const s = Math.round(ms / 1000);
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m} min`;
+  return `${(m / 60).toFixed(1).replace(/\.0$/, '')} h`;
+}
+
+const weekdayLetter = (day: number) =>
+  new Date(day * 86_400_000).toLocaleDateString(undefined, { weekday: 'narrow', timeZone: 'UTC' });
+const weekdayName = (day: number) =>
+  new Date(day * 86_400_000).toLocaleDateString(undefined, { weekday: 'long', timeZone: 'UTC' });
+
+function StatTile(props: { icon: string; tint: string; color: string; value: string; label: string }) {
+  return (
+    <div class="stat-tile">
+      <div class="s-icon" style={{ background: props.tint, color: props.color }}>
+        <Icon name={props.icon} size={21} />
+      </div>
+      <b>{props.value}</b>
+      <span>{props.label}</span>
+    </div>
+  );
+}
+
+function WeekChart(props: { days: ReturnType<typeof reviewsPerDay> }) {
+  const [entered, setEntered] = useState(false);
+  useEffect(() => {
+    // Bars grow from 0 with a 55ms stagger per bar on entering Stats.
+    const t = setTimeout(() => setEntered(true), 60);
+    return () => clearTimeout(t);
+  }, []);
+  const values = props.days.map(bucketTotal);
+  const max = Math.max(1, ...values);
+  const todayCount = values[values.length - 1] ?? 0;
+  const best = Math.max(0, ...values);
+  const sub =
+    best === 0
+      ? 'No reviews this week yet.'
+      : todayCount === best
+        ? `${todayCount} today, your best day this week.`
+        : `${todayCount} today · best ${best} this week.`;
+  return (
+    <div class="chart-card">
+      <h4>Reviews this week</h4>
+      <p>{sub}</p>
+      <div class="bars">
+        {props.days.map((b, i) => (
+          <div class="bar-col" key={b.day}>
+            <b>{values[i]}</b>
+            <div
+              class={`bar${i === props.days.length - 1 ? ' today' : ''}`}
+              data-value={values[i]}
+              style={{ height: entered ? `${Math.round((values[i] / max) * 100)}%` : '0', transitionDelay: `${i * 55}ms` }}
+            />
+            <span>{weekdayLetter(b.day)}</span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function ComingUp(props: { fc: ReturnType<typeof forecast>; today: number }) {
+  const rows = props.fc.counts.slice(1, 8).map((count, i) => ({ day: props.today + i + 1, count }));
+  const max = Math.max(1, ...rows.map((r) => r.count));
+  return (
+    <div>
+      <div class="section-head coming-up-head">
+        <h3>Coming up</h3>
+      </div>
+      <div class="group">
+        {rows.every((r) => r.count === 0) ? (
+          <div class="forecast-empty">Nothing due in the next 7 days.</div>
+        ) : (
+          rows.map((r, i) => (
+            <div class="forecast-row" key={r.day}>
+              <span class="f-day">{i === 0 ? 'Tomorrow' : weekdayName(r.day)}</span>
+              <span class="f-bar">
+                <i style={{ width: `${Math.round((r.count / max) * 100)}%` }} />
+              </span>
+              <span class="f-num">{r.count}</span>
+            </div>
+          ))
+        )}
+      </div>
     </div>
   );
 }
@@ -396,11 +490,23 @@ export function Stats() {
 
   const { counts } = scoped;
   const t = scoped.today;
+  // The redesigned top, all from real review data (spec section 7).
+  // Retention is the 30-day ("Last month") true-retention window; the
+  // "target days" tile is the days studied in the last 7 days.
+  const monthRow = scoped.retention[3];
+  const retention30 = retentionRate(monthRow.youngPass + monthRow.maturePass, monthRow.youngFail + monthRow.matureFail);
+  const weekDays = timed.days.slice(-7);
+  const studiedDays = weekDays.filter((b) => bucketTotal(b) > 0).length;
+  const weekFc = useMemo(() => forecast(scoped.cards, today, 7), [scoped, today]);
 
   return (
     <div class="screen">
-      <NavBar title="Statistics" />
-      <div class="content">
+      <NavBar title="Stats" />
+      <div class="content stats">
+        <div class="large-head">
+          <h2>Stats</h2>
+          <p class="sub">Steady beats intense. You&rsquo;re on a good run.</p>
+        </div>
         <div class="stats-controls">
           <select value={scopeId} aria-label="Deck" onChange={(e) => setScope((e.target as HTMLSelectElement).value)}>
             <option value="all">Whole collection</option>
@@ -414,6 +520,52 @@ export function Stats() {
             })}
           </select>
           <Seg2 value={period} options={PERIODS} onChange={setPeriod} label="Period" />
+        </div>
+
+        <div class="stats-grid">
+          <StatTile
+            icon="flame"
+            tint="var(--orange-tint)"
+            color="var(--orange)"
+            value={`${scoped.heat.currentStreak} day${scoped.heat.currentStreak === 1 ? '' : 's'}`}
+            label="Current streak"
+          />
+          <StatTile
+            icon="target"
+            tint="var(--green-tint)"
+            color="var(--green)"
+            value={retention30 === undefined ? '—' : `${Math.round(retention30 * 100)}%`}
+            label="Retention, 30 days"
+          />
+          <StatTile
+            icon="calendar"
+            tint="var(--teal-tint)"
+            color="var(--teal)"
+            value={`${studiedDays} day${studiedDays === 1 ? '' : 's'}`}
+            label="Days studied this week"
+          />
+          <StatTile
+            icon="refresh"
+            tint="var(--accent-tint)"
+            color="var(--accent)"
+            value={String(t.answers)}
+            label="Reviews today"
+          />
+          <StatTile
+            icon="clock"
+            tint="var(--blue-tint)"
+            color="var(--blue)"
+            value={fmtTileTime(t.timeMs)}
+            label="Study time today"
+          />
+        </div>
+        <div class="stats-cols">
+          <WeekChart days={weekDays} />
+          <ComingUp fc={weekFc} today={today} />
+        </div>
+
+        <div class="section-head">
+          <h3>Details</h3>
         </div>
 
         {/* 1. Today */}

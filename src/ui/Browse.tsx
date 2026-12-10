@@ -4,8 +4,27 @@ import { Icon, NavBar, actionSheet, choose, confirm, prompt } from './components
 import { type Card, CardState, FLAG_COLORS, FLAG_NAMES } from '../core/types';
 import { SearchError } from '../core/search';
 import { renderCard, stripHtml } from '../core/template';
-import { formatDays } from '../core/time';
 import { exportNotesText } from '../importers/csv';
+import { CardSheet, isPlainBasicNote } from './sheets';
+
+// Redesign PR 4 — Browse (spec section 6, #115).
+//
+// The head, the plain-words search field and the five wrapping filter
+// chips follow the approved mockup: no prefilled `deck:current`, the
+// search applies live as you type, and the chips are single-select with
+// aria-pressed. Rows live in one grouped card (front, back, status pill;
+// the deck tag appears on desktop, where Browse becomes a table).
+// Row tap opens the Edit-card sheet for plain Basic notes; anything else
+// (other note types, formatted fields) opens the full editor, so the
+// sheet never silently strips formatting.
+//
+// The power features stay behind the same controls as before: the sort
+// menu (sort key, direction, cards/notes), the search-syntax help page,
+// long-press multi-select with bulk actions, and the full Anki search
+// syntax in the field itself. Only the chip row changed: the old
+// quick-query chips (Suspended, Buried, Marked, Flagged, Leeches, Rated
+// today, Added today, Again today, Current deck, Deck…, Tag…) are gone
+// from the row — those queries still work when typed.
 
 type SortKey = 'added' | 'due' | 'sortField' | 'ivl' | 'ease' | 'reps' | 'lapses' | 'modified';
 const SORTS: { label: string; value: SortKey }[] = [
@@ -19,50 +38,68 @@ const SORTS: { label: string; value: SortKey }[] = [
   { label: 'Modified', value: 'modified' },
 ];
 
-const QUICK: { label: string; q: string }[] = [
-  { label: 'Due', q: 'is:due' },
-  { label: 'New', q: 'is:new' },
-  { label: 'Learning', q: 'is:learn' },
-  { label: 'Review', q: 'is:review' },
-  { label: 'Suspended', q: 'is:suspended' },
-  { label: 'Buried', q: 'is:buried' },
-  { label: 'Marked', q: 'tag:marked' },
-  { label: 'Flagged', q: '-flag:0' },
-  { label: 'Leeches', q: 'tag:leech' },
-  { label: 'Rated today', q: 'rated:1' },
-  { label: 'Added today', q: 'added:1' },
-  { label: 'Again today', q: 'rated:1:1' },
+type Filter = 'all' | 'due' | 'new' | 'learning' | 'review';
+const FILTERS: { id: Filter; label: string; term: string }[] = [
+  { id: 'all', label: 'All', term: '' },
+  { id: 'due', label: 'Due today', term: 'is:due' },
+  { id: 'new', label: 'New', term: 'is:new' },
+  { id: 'learning', label: 'Learning', term: 'is:learn' },
+  { id: 'review', label: 'Review', term: 'is:review' },
 ];
 
 const PAGE = 100;
 
+/** Splits a stored or routed query into search text and a chip filter.
+ * A bare chip query becomes the filter; anything else stays as text.
+ * The old default `deck:current` is dropped — Browse no longer prefills
+ * it (#115). */
+function splitQuery(q: string | null): { text: string; filter: Filter } {
+  if (q === null || q === 'deck:current') return { text: '', filter: 'all' };
+  const chip = FILTERS.find((f) => f.term !== '' && f.term === q);
+  if (chip) return { text: '', filter: chip.id };
+  return { text: q, filter: 'all' };
+}
+
 export function Browse() {
   useCol();
   const route = useRoute();
-  const initial = route.query.get('q') ?? localStorage.getItem('browse.q') ?? 'deck:current';
-  const [query, setQuery] = useState(initial);
-  const [applied, setApplied] = useState(initial);
+  const fromRoute = splitQuery(route.query.get('q'));
+  const stored = splitQuery(localStorage.getItem('browse.q'));
+  const initial = route.query.get('q') !== null ? fromRoute : stored;
+  const [query, setQuery] = useState(initial.text);
+  const [filter, setFilter] = useState<Filter>(initial.filter);
   const [sort, setSort] = useState<SortKey>((localStorage.getItem('browse.sort') as SortKey) ?? 'added');
   const [desc, setDesc] = useState(localStorage.getItem('browse.desc') === '1');
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [selecting, setSelecting] = useState(false);
   const [limit, setLimit] = useState(PAGE);
   const [notesMode, setNotesMode] = useState(localStorage.getItem('browse.notes') === '1');
+  const [editing, setEditing] = useState<number | null>(null);
+
+  // The search applies live as you type; the chip adds its term.
+  const applied = useMemo(() => {
+    const term = FILTERS.find((f) => f.id === filter)?.term ?? '';
+    return [query.trim(), term].filter(Boolean).join(' ');
+  }, [query, filter]);
 
   useEffect(() => {
     const q = route.query.get('q');
     if (q !== null) {
-      setQuery(q);
-      setApplied(q);
+      const next = splitQuery(q);
+      setQuery(next.text);
+      setFilter(next.filter);
+      setLimit(PAGE);
+      setSelected(new Set());
     }
   }, [route.query.get('q')]);
 
   useEffect(() => {
-    localStorage.setItem('browse.q', applied);
+    localStorage.setItem('browse.q', query);
+    localStorage.setItem('browse.filter', filter);
     localStorage.setItem('browse.sort', sort);
     localStorage.setItem('browse.desc', desc ? '1' : '0');
     localStorage.setItem('browse.notes', notesMode ? '1' : '0');
-  }, [applied, sort, desc, notesMode]);
+  }, [query, filter, sort, desc, notesMode]);
 
   const { cards, error } = useMemo(() => {
     try {
@@ -77,13 +114,6 @@ export function Browse() {
     }
   }, [applied, sort, desc, notesMode, col.version]);
 
-  const run = (q: string) => {
-    setQuery(q);
-    setApplied(q);
-    setLimit(PAGE);
-    setSelected(new Set());
-  };
-
   const toggle = (id: number) => {
     const next = new Set(selected);
     if (next.has(id)) next.delete(id);
@@ -93,6 +123,13 @@ export function Browse() {
 
   const ids = [...selected];
   const noteIds = () => [...new Set(ids.map((id) => col.cards.get(id)?.noteId).filter((x): x is number => !!x))];
+
+  const openCard = (c: Card) => {
+    // The sheet edits plain Basic notes; anything else opens the full
+    // editor so no formatting or note-type detail is lost.
+    if (isPlainBasicNote(c.noteId)) setEditing(c.noteId);
+    else navigate(`edit/${c.noteId}`);
+  };
 
   const bulk = async () => {
     await actionSheet(`${ids.length} selected`, [
@@ -185,6 +222,14 @@ export function Browse() {
     ]);
   };
 
+  const shown = cards.slice(0, limit);
+  const filtering = filter !== 'all' || query.trim() !== '';
+  const countText = filtering
+    ? `${cards.length} card${cards.length === 1 ? '' : 's'} matching`
+    : cards.length > shown.length
+      ? `${shown.length} of ${cards.length} cards shown`
+      : `${cards.length} card${cards.length === 1 ? '' : 's'} shown`;
+
   return (
     <div class="screen">
       <NavBar
@@ -218,75 +263,88 @@ export function Browse() {
           </>
         }
       />
-      <form
-        class="search-bar"
-        onSubmit={(e) => {
-          e.preventDefault();
-          run(query);
-        }}
-      >
-        <input
-          id="browse-search"
-          type="search"
-          value={query}
-          placeholder="Search (Anki syntax: deck:, tag:, is:due, prop:ivl>10…)"
-          aria-label="Search"
-          autocapitalize="off"
-          autocorrect="off"
-          spellcheck={false}
-          onInput={(e) => setQuery((e.target as HTMLInputElement).value)}
-        />
-      </form>
-      {error && <div class="search-error">{error}</div>}
-      <div class="chips">
-        <button class={`chip ${applied === '' ? 'on' : ''}`} onClick={() => run('')}>
-          All
-        </button>
-        <button class={`chip ${applied === 'deck:current' ? 'on' : ''}`} onClick={() => run('deck:current')}>
-          Current deck
-        </button>
-        {QUICK.map((q) => (
-          <button class={`chip ${applied === q.q ? 'on' : ''}`} onClick={() => run(q.q)}>
-            {q.label}
-          </button>
-        ))}
-        <button
-          class="chip"
-          onClick={async () => {
-            const d = await choose('Deck', col.sortedDecks().map((x) => ({ label: x.name, value: x.name })));
-            if (d) run(`deck:"${d}"`);
-          }}
-        >
-          Deck…
-        </button>
-        <button
-          class="chip"
-          onClick={async () => {
-            const tags = [...col.allTags().keys()];
-            if (!tags.length) return toast('No tags yet');
-            const t = await choose('Tag', tags.map((x) => ({ label: x, value: x })));
-            if (t) run(`tag:${t}`);
-          }}
-        >
-          Tag…
-        </button>
-      </div>
-      <div class="content flush" style="padding-top:0">
-        <div class="group card-list" style="border-radius:0">
-          {cards.slice(0, limit).map((c) => (
+      <div class="content browse">
+        <div class="large-head">
+          <h2>Browse</h2>
+          <p class="sub">Every card, searchable in plain words.</p>
+        </div>
+        <div class="browse-tools">
+          <label class={`search-field${query ? ' has-text' : ''}`}>
+            <Icon name="browse" />
+            <input
+              id="browse-search"
+              type="search"
+              value={query}
+              placeholder="Search cards"
+              aria-label="Search cards"
+              autocapitalize="off"
+              autocorrect="off"
+              spellcheck={false}
+              onInput={(e) => {
+                setQuery((e.target as HTMLInputElement).value);
+                setLimit(PAGE);
+                setSelected(new Set());
+              }}
+            />
+            {query && (
+              <button
+                class="clear-search"
+                aria-label="Clear search"
+                onClick={() => {
+                  setQuery('');
+                  document.getElementById('browse-search')?.focus();
+                }}
+              >
+                <Icon name="close" />
+              </button>
+            )}
+          </label>
+          <div class="chips" role="group" aria-label="Filter cards">
+            {FILTERS.map((f) => (
+              <button
+                key={f.id}
+                class="chip"
+                aria-pressed={filter === f.id}
+                onClick={() => {
+                  setFilter(f.id);
+                  setLimit(PAGE);
+                  setSelected(new Set());
+                }}
+              >
+                {f.label}
+              </button>
+            ))}
+          </div>
+        </div>
+        {error && <div class="search-error">{error}</div>}
+        <div class="group browse-group">
+          <div class="browse-head" aria-hidden="true">
+            <span>Front</span>
+            <span>Back</span>
+            <span>Deck</span>
+            <span>Status</span>
+          </div>
+          {shown.map((c) => (
             <CardRow
               card={c}
               selecting={selecting}
               selected={selected.has(c.id)}
-              onClick={() => (selecting ? toggle(c.id) : navigate(`edit/${c.noteId}`))}
+              onClick={() => (selecting ? toggle(c.id) : openCard(c))}
               onLong={() => {
                 setSelecting(true);
                 toggle(c.id);
               }}
             />
           ))}
-          {!cards.length && !error && <div class="empty-state">No cards match.</div>}
+          {!cards.length && !error && (
+            <div class="empty-state">
+              <Icon name="browse" />
+              <h4>No cards match</h4>
+              <p>Try a shorter search, or clear the filter.</p>
+            </div>
+          )}
         </div>
+        <p class="browse-count">{countText}</p>
         {cards.length > limit && (
           <div class="load-more">
             <button class="btn" onClick={() => setLimit(limit + PAGE * 3)}>
@@ -310,9 +368,18 @@ export function Browse() {
           </div>
         </div>
       )}
+      {editing !== null && <CardSheet noteId={editing} onClose={() => setEditing(null)} />}
     </div>
   );
 }
+
+const PILL: Record<string, { cls: string; label: string }> = {
+  new: { cls: 'new', label: 'New' },
+  learn: { cls: 'learning', label: 'Learning' },
+  review: { cls: 'review', label: 'Review' },
+  suspended: { cls: 'suspended', label: 'Suspended' },
+  buried: { cls: 'suspended', label: 'Buried' },
+};
 
 function CardRow(props: { card: Card; selecting: boolean; selected: boolean; onClick: () => void; onLong: () => void }) {
   const c = props.card;
@@ -324,17 +391,12 @@ function CardRow(props: { card: Card; selecting: boolean; selected: boolean; onC
     .trim();
   const a = stripHtml(note.fields[1] ?? '').replace(/\s+/g, ' ').trim().slice(0, 140);
   const deck = col.decks.get(c.deckId);
-  let due = '';
-  if (c.suspended) due = 'Suspended';
-  else if (c.state === CardState.New) due = `New #${c.due}`;
-  else {
-    const d = col.dueDay(c)! - col.today;
-    due = d <= 0 ? 'Due' : `Due in ${formatDays(d)}`;
-  }
+  const status = c.suspended ? 'suspended' : c.buried ? 'buried' : c.state === CardState.New ? 'new' : c.state === CardState.Review ? 'review' : 'learn';
+  const pill = PILL[status];
   let pressTimer: ReturnType<typeof setTimeout> | undefined;
   return (
     <button
-      class={`row ${props.selected ? 'selected' : ''} ${c.suspended ? 'suspended' : ''}`}
+      class={`card-row ${props.selected ? 'selected' : ''} ${props.selecting ? 'selecting' : ''}`}
       onClick={props.onClick}
       onPointerDown={() => (pressTimer = setTimeout(props.onLong, 550))}
       onPointerUp={() => clearTimeout(pressTimer)}
@@ -345,18 +407,15 @@ function CardRow(props: { card: Card; selecting: boolean; selected: boolean; onC
       }}
     >
       {props.selecting && <span class={`select-box ${props.selected ? 'on' : ''}`}>{props.selected ? '✓' : ''}</span>}
-      {c.flag > 0 && <span class="flag-dot" style={{ background: FLAG_COLORS[c.flag] }} />}
-      <div class="grow">
-        <div class="q">{q || '(empty)'}</div>
-        {a && <div class="sub" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{a}</div>}
-        <div class="meta">
-          <span>{deck?.name.split('::').pop()}</span>
-          <span>{due}</span>
-          {c.state !== CardState.New && <span>ivl {formatDays(c.ivl)}</span>}
-          {c.lapses > 0 && <span>{c.lapses} lapses</span>}
-          {note.tags.includes('marked') && <span>★</span>}
-        </div>
-      </div>
+      <span class="texts">
+        <span class="front">
+          {c.flag > 0 && <span class="flag-dot" style={{ background: FLAG_COLORS[c.flag] }} />}
+          {q || '(empty)'}
+        </span>
+        {a && <span class="back">{a}</span>}
+      </span>
+      <span class="deck-tag">{deck?.name.split('::').pop()}</span>
+      <span class={`status-pill ${pill.cls}`}>{pill.label}</span>
     </button>
   );
 }
@@ -410,7 +469,7 @@ export function SearchHelp() {
     <div class="screen">
       <NavBar title="Search Syntax" backTo="browse" add={false} />
       <div class="content">
-        <div class="stat-card">
+        <div class="detail-card">
           <table class="simple">
             <tbody>
               {rows.map(([k, v]) => (

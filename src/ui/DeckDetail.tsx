@@ -1,6 +1,7 @@
 import { useState } from 'preact/hooks';
-import { back, col, downloadFile, navigate, toast, useCol } from './state';
-import { Icon, NavBar, Sheet, confirm, prompt } from './components';
+import { back, col, downloadFile, navigate, openAddCard, toast, useCol } from './state';
+import { Icon, NavBar, Sheet, confirm } from './components';
+import { DeckPromptSheet } from './sheets';
 import type { Card } from '../core/types';
 import { DEFAULT_DECK_ID } from '../core/collection';
 import { renderCard, stripHtml } from '../core/template';
@@ -53,7 +54,19 @@ function UpNextRow({ card, queue }: { card: Card; queue: 'new' | 'learn' | 'revi
   );
 }
 
-function DeckMenuSheet({ deckId, total, due, onClose }: { deckId: number; total: number; due: number; onClose: () => void }) {
+function DeckMenuSheet({
+  deckId,
+  total,
+  due,
+  onClose,
+  onRename,
+}: {
+  deckId: number;
+  total: number;
+  due: number;
+  onClose: () => void;
+  onRename: () => void;
+}) {
   const d = col.decks.get(deckId)!;
   const safeName = d.name.replace(/[^\w.-]+/g, '_');
 
@@ -64,7 +77,6 @@ function DeckMenuSheet({ deckId, total, due, onClose }: { deckId: number; total:
 
   return (
     <Sheet onClose={onClose} label={d.name} class="deck-sheet">
-      <div class="grabber" />
       <div class="sheet-title-block">
         <h3>{d.name}</h3>
         <p>
@@ -83,23 +95,7 @@ function DeckMenuSheet({ deckId, total, due, onClose }: { deckId: number; total:
           <Icon name="list" />
           Browse cards
         </button>
-        <button
-          class="action-row"
-          onClick={() =>
-            run(async () => {
-              const name = await prompt('Rename deck', d.name, {
-                message: 'Use :: to nest decks, e.g. Parent::Child',
-                ok: 'Rename',
-              });
-              if (!name) return;
-              try {
-                col.renameDeck(d.id, name);
-              } catch (e) {
-                toast((e as Error).message);
-              }
-            })
-          }
-        >
+        <button class="action-row" onClick={() => run(onRename)}>
           <Icon name="edit" />
           Rename
         </button>
@@ -152,6 +148,7 @@ function DeckMenuSheet({ deckId, total, due, onClose }: { deckId: number; total:
 export function DeckDetail({ deckId }: { deckId: number }) {
   useCol();
   const [menuOpen, setMenuOpen] = useState(false);
+  const [renameOpen, setRenameOpen] = useState(false);
   const node = findDeckNode(col.deckTree(), deckId);
   const deck = col.decks.get(deckId);
 
@@ -188,7 +185,7 @@ export function DeckDetail({ deckId }: { deckId: number }) {
       <div class="content decks">
         <div class="detail-wrap">
           <div class="detail-hero">
-            <div class="deck-tile" style={`background:${deckColor(deck.id)}`}>
+            <div class="deck-tile" style={`background:${deckColor(deck)}`}>
               {deck.name.charAt(0)}
             </div>
             <h2>{deck.name}</h2>
@@ -239,7 +236,7 @@ export function DeckDetail({ deckId }: { deckId: number }) {
                 Browse cards
               </button>
               {!deck.dyn && (
-                <button class="secondary-btn" onClick={() => navigate(`add?deck=${deck.id}`)}>
+                <button class="secondary-btn" onClick={() => openAddCard(deck.id)}>
                   Add card
                 </button>
               )}
@@ -277,7 +274,10 @@ export function DeckDetail({ deckId }: { deckId: number }) {
           </div>
         </div>
       </div>
-      {menuOpen && <DeckMenuSheet deckId={deck.id} total={node.total} due={due} onClose={() => setMenuOpen(false)} />}
+      {menuOpen && (
+        <DeckMenuSheet deckId={deck.id} total={node.total} due={due} onClose={() => setMenuOpen(false)} onRename={() => setRenameOpen(true)} />
+      )}
+      {renameOpen && <DeckPromptSheet mode="rename" deckId={deck.id} onClose={() => setRenameOpen(false)} />}
     </div>
   );
 }

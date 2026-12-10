@@ -81,24 +81,69 @@ export function back(fallback = '') {
 
 // ---------- toasts ----------
 
-type ToastListener = (msg: string | null, action?: { label: string; run: () => void }) => void;
+// Toasts auto-hide after 3.2s, or 5.2s when they carry an action (redesign
+// spec section 9). The toast sits at bottom 112px on phone, 34px on
+// desktop (see .toast in styles.css).
+export interface ToastAction {
+  label: string;
+  run: () => void;
+}
+
+export interface ToastOptions {
+  /** A green check mark, for confirmations like "Card added". */
+  icon?: 'check';
+}
+
+type ToastListener = (msg: string | null, action?: ToastAction, opts?: ToastOptions) => void;
 const toastListeners = new Set<ToastListener>();
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
 
-export function toast(msg: string, action?: { label: string; run: () => void }) {
-  for (const l of toastListeners) l(msg, action);
+export function toast(msg: string, action?: ToastAction, opts?: ToastOptions) {
+  for (const l of toastListeners) l(msg, action, opts);
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => toastListeners.forEach((l) => l(null)), action ? 4000 : 2200);
+  toastTimer = setTimeout(() => toastListeners.forEach((l) => l(null)), action ? 5200 : 3200);
 }
 
 export function useToast() {
-  const [state, setState] = useState<{ msg: string; action?: { label: string; run: () => void } } | null>(null);
+  const [state, setState] = useState<{ msg: string; action?: ToastAction; icon?: 'check' } | null>(null);
   useEffect(() => {
-    const l: ToastListener = (msg, action) => setState(msg ? { msg, action } : null);
+    const l: ToastListener = (msg, action, opts) => setState(msg ? { msg, action, icon: opts?.icon } : null);
     toastListeners.add(l);
     return () => void toastListeners.delete(l);
   }, []);
   return [state, () => setState(null)] as const;
+}
+
+// ---------- add-card sheet ----------
+
+// The Add/Edit card sheet (redesign spec section 9) opens as an overlay
+// from the navbar's nav-add, the deck detail "Add card" button and the
+// empty-decks "Add a note" button, none of which own the screen they sit
+// on. App renders the sheet from this bus, like the toast above.
+export interface AddCardSheetState {
+  /** Deck the new card goes to; undefined means the current deck. */
+  deckId?: number;
+}
+
+type AddCardListener = (state: AddCardSheetState | null) => void;
+const addCardListeners = new Set<AddCardListener>();
+
+export function openAddCard(deckId?: number) {
+  for (const l of addCardListeners) l({ deckId });
+}
+
+export function closeAddCard() {
+  for (const l of addCardListeners) l(null);
+}
+
+export function useAddCardSheet() {
+  const [state, setState] = useState<AddCardSheetState | null>(null);
+  useEffect(() => {
+    const l: AddCardListener = (s) => setState(s);
+    addCardListeners.add(l);
+    return () => void addCardListeners.delete(l);
+  }, []);
+  return [state, closeAddCard] as const;
 }
 
 // ---------- storage durability ----------

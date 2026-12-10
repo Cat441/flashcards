@@ -313,6 +313,9 @@ describe('Study screen behaviour', () => {
   });
 
   it('follows a horizontal drag, springs back under the threshold, grades past it', async () => {
+    // Learn-ahead is off by default (redesign PR 4, #110); this test
+    // expects the 10m learning card to come straight back, so it opts in.
+    col.saveSettings({ learnAheadMins: 20 });
     const deck = seedDeck('Swipe', ['q1']);
     mount(deck.id);
     await tick();
@@ -448,6 +451,9 @@ describe('Study screen behaviour', () => {
   });
 
   it('swiping left grades Again and the card comes back this session', async () => {
+    // Learn-ahead is off by default (redesign PR 4, #110); Again requeues
+    // as Learning, and only learn-ahead brings it straight back.
+    col.saveSettings({ learnAheadMins: 20 });
     const deck = seedDeck('Again', ['q1']);
     mount(deck.id);
     await tick();
@@ -467,6 +473,10 @@ describe('Study screen behaviour', () => {
   });
 
   it('shows the finished state with stats and the next review time (#110)', async () => {
+    // The first Good puts the card on the 10m learning step; learn-ahead
+    // (off by default since redesign PR 4) brings it back for the
+    // graduating Good.
+    col.saveSettings({ learnAheadMins: 20 });
     const deck = seedDeck('Done', ['q1']);
     mount(deck.id);
     await tick();

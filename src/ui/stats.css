@@ -11,9 +11,9 @@
 .stats-controls select { flex: 1 1 180px; width: auto; min-width: 0; }
 .stats-controls .seg { flex: 0 0 auto; }
 
-.stat-card .sub-grid { margin-top: 12px; }
-.stat-card .line { font-size: 13.5px; margin: 8px 0 0; font-variant-numeric: tabular-nums; }
-.stat-card .seg { margin: 0 0 10px; }
+.detail-card .sub-grid { margin-top: 12px; }
+.detail-card .line { font-size: 13.5px; margin: 8px 0 0; font-variant-numeric: tabular-nums; }
+.detail-card .seg { margin: 0 0 10px; }
 
 svg.chart { display: block; width: 100%; height: auto; overflow: visible; }
 svg.chart text { fill: var(--fg-muted); font-size: 10px; font-family: inherit; }

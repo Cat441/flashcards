@@ -98,7 +98,7 @@ export function CardInfo(props: { cardId: number; onClose?: () => void }) {
           ))}
         </div>
         <div class="group-title">Review history</div>
-        <div class="stat-card" style="overflow-x:auto">
+        <div class="detail-card" style="overflow-x:auto">
           {revs.length ? (
             <table class="simple">
               <thead>
