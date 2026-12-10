@@ -391,55 +391,72 @@ export function nextStates(card: Card, ctx: SchedContext, revlogs: readonly Revl
   }
 
   if (card.state === CardState.Review) {
-    // Again: lapse
+    const reviewRevlogType = elapsed < card.ivl ? RevlogType.Filtered : RevlogType.Review;
+
+    // Again: lapse. FSRS stores its un-fuzzed memory-model interval; SM-2
+    // applies the configured lapse multiplier, bounds, and review fuzz.
     {
       const c = base(1);
       c.lapses = card.lapses + 1;
       c.ease = Math.max(1.3, (card.ease || conf.startingEase) - 0.2);
+      const rawFsrsAgain = fsrs ? fsrsIvl(1) : 0;
       const lapseIvl = fsrs
-        ? fit(Math.min(fsrsIvl(1), card.ivl), 1)
-        : Math.max(conf.minIvl, Math.round(card.ivl * conf.lapseMult), 1);
+        ? Math.max(1, Math.round(rawFsrsAgain))
+        : fit(Math.max(card.ivl, 1) * conf.lapseMult, conf.minIvl);
       let o: Outcome;
       if (conf.relearnSteps.length) {
         c.ivl = lapseIvl;
-        o = learnStep(c, CardState.Relearning, 0, conf.relearnSteps[0], RevlogType.Review);
-      } else if (shortTermAllowed && fsrsIvl(1) < 0.5) {
-        // No relearn steps: a sub-day FSRS Again interval stays in
-        // relearning, due in hours, instead of returning to review tomorrow
-        // (Anki `review.rs answer_again`). The stored review interval is the
-        // lapse interval, as in Anki's `again_review`.
+        o = learnStep(c, CardState.Relearning, 0, conf.relearnSteps[0], reviewRevlogType);
+      } else if (fsrs && shortTermAllowed && rawFsrsAgain < 0.5) {
         c.ivl = lapseIvl;
-        o = shortTermLearn(c, CardState.Relearning, 0, fsrsIvl(1), RevlogType.Review);
+        o = shortTermLearn(c, CardState.Relearning, 0, rawFsrsAgain, reviewRevlogType);
       } else {
-        o = toReview(c, lapseIvl, RevlogType.Review);
+        o = toReview(c, lapseIvl, reviewRevlogType);
       }
       o.leech = isLeech(c.lapses, conf.leechThreshold);
       out[1] = o;
     }
+
     const ease = card.ease || conf.startingEase;
-    let hardRaw: number, goodRaw: number, easyRaw: number, hardMin: number;
+    let hard: number;
+    let good: number;
+    let easy: number;
     if (fsrs) {
-      goodRaw = fsrsIvl(3);
-      hardRaw = Math.min(fsrsIvl(2), goodRaw);
-      easyRaw = fsrsIvl(4);
-      hardMin = 1;
+      const hardRaw = fsrsIvl(2);
+      const goodRaw = fsrsIvl(3);
+      const easyRaw = fsrsIvl(4);
+      const hardMinimum = Math.max(minimumReviewFuzzInterval(hardRaw, card.ivl, conf.maxIvl), 1);
+      hard = fit(hardRaw, hardMinimum);
+      const goodMinimum = Math.max(minimumReviewFuzzInterval(goodRaw, card.ivl, conf.maxIvl), hard + 1);
+      good = fit(goodRaw, goodMinimum);
+      const easyMinimum = Math.max(minimumReviewFuzzInterval(easyRaw, card.ivl, conf.maxIvl), good + 1);
+      easy = fit(easyRaw, easyMinimum);
     } else {
-      const late = elapsed - card.ivl;
+      const daysLate = Math.max(0, elapsed - card.ivl);
       const mod = conf.ivlModifier;
-      hardRaw = card.ivl * conf.hardFactor * mod;
-      goodRaw = (card.ivl + late / 2) * ease * mod;
-      easyRaw = (card.ivl + late) * ease * conf.easyBonus * mod;
-      hardMin = conf.hardFactor > 1 ? card.ivl + 1 : 1;
+      if (elapsed < card.ivl) {
+        // Anki uses separate, non-fuzzed formulas for early reviews.
+        const scheduled = Math.max(card.ivl, 1);
+        const elapsedEase = Math.max(elapsed * ease, scheduled);
+        const reducedEasyBonus = conf.easyBonus - (conf.easyBonus - 1) / 2;
+        hard = fit(Math.max(elapsed * conf.hardFactor, scheduled * conf.hardFactor / 2) * mod, 1, false);
+        good = fit(elapsedEase * mod, 1, false);
+        easy = fit(elapsedEase * reducedEasyBonus * mod, 1, false);
+      } else {
+        const hardMinimum = conf.hardFactor <= 1 ? 1 : card.ivl + 1;
+        hard = fit(card.ivl * conf.hardFactor * mod, hardMinimum);
+        const goodMinimum = conf.hardFactor <= 1 ? card.ivl + 1 : hard + 1;
+        good = fit((card.ivl + daysLate / 2) * ease * mod, goodMinimum);
+        easy = fit((card.ivl + daysLate) * ease * conf.easyBonus * mod, good + 1);
+      }
     }
-    const hard = fit(hardRaw, hardMin);
-    const good = fit(goodRaw, hard + 1);
-    const easy = fit(easyRaw, good + 1);
+
     const ivls: Record<2 | 3 | 4, number> = { 2: hard, 3: good, 4: easy };
     const easeDelta: Record<2 | 3 | 4, number> = { 2: -0.15, 3: 0, 4: 0.15 };
     for (const g of [2, 3, 4] as const) {
       const c = base(g);
       c.ease = Math.max(1.3, ease + easeDelta[g]);
-      out[g] = toReview(c, ivls[g], RevlogType.Review);
+      out[g] = toReview(c, ivls[g], reviewRevlogType);
     }
     return out;
   }
