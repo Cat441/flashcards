@@ -195,6 +195,13 @@ export function DeckList() {
             </div>
           </>
         )}
+        {/* Storage note, said once, in flow below the list. Never an overlay
+            banner: the old banner covered the study navbar (#107), and the
+            warning was repeated in three places (#108). */}
+        <p class="storage-note">
+          <Icon name="info" />
+          <span>Your cards are stored on this device. Back up from Settings so a cleared browser can't take them.</span>
+        </p>
       </div>
     </div>
   );

@@ -72,7 +72,7 @@ export function DeckOptions({ deckId }: { deckId: number }) {
 
   return (
     <div class="screen">
-      <NavBar title="Deck Options" backTo="" />
+      <NavBar title="Deck Options" backTo="" add={false} />
       <div class="content">
         <p class="center muted" style="margin:0 0 12px">{deck.name}</p>
         <div class="group-title">Preset</div>
@@ -276,7 +276,7 @@ export function Presets() {
   useCol();
   return (
     <div class="screen">
-      <NavBar title="Presets" backTo="settings" />
+      <NavBar title="Presets" backTo="settings" add={false} />
       <div class="content">
         <div class="group">
           {[...col.configs.values()].map((c) => {

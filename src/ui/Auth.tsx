@@ -64,7 +64,7 @@ export function AuthScreen() {
   const knownWithEmail = known.filter((a) => a.email);
   return (
     <div class="screen">
-      <NavBar title="Sign in" />
+      <NavBar title="Sign in" add={false} />
       <div class="content">
         <p class="muted" style="font-size:15px;line-height:1.5">
           Sign in to keep your collection under your account. Your decks stay on this device until sync

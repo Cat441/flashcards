@@ -1,7 +1,7 @@
 import type { ComponentChildren, JSX } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { render } from 'preact';
-import { back } from './state';
+import { back, navigate } from './state';
 
 const paths: Record<string, string> = {
   decks: 'M4 6h16M4 12h16M4 18h10',
@@ -51,9 +51,53 @@ export function NavBar(props: {
   onBack?: () => void;
   left?: ComponentChildren;
   right?: ComponentChildren;
+  /** Set false to omit the default nav-add (e.g. the sign-in screen). */
+  add?: boolean;
 }) {
+  // Transparent until the page scrolls past 36px, then the blurred
+  // background, hairline and title fade/slide in (redesign shell).
+  // A page the user cannot scroll that far can never show its title, so
+  // treat it as scrolled instead. The 36px margin also covers the few
+  // pixels of layout settling (fonts, safe-area) right after mount, when
+  // scrollHeight briefly reads taller than the settled page.
+  const [scrolled, setScrolled] = useState(false);
+  useEffect(() => {
+    const update = () => {
+      const canScrollPast = document.documentElement.scrollHeight > window.innerHeight + 36;
+      setScrolled(window.scrollY > 36 || !canScrollPast);
+    };
+    update();
+    // Content height changes after mount (data loading in, fonts
+    // settling), so re-check whenever the body resizes, not just on
+    // scroll and window resize. (ResizeObserver is guarded: jsdom
+    // does not implement it, and the tests drive resize manually.)
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(update) : null;
+    ro?.observe(document.body);
+    const raf =
+      typeof requestAnimationFrame !== 'undefined'
+        ? requestAnimationFrame(() => requestAnimationFrame(update))
+        : 0;
+    window.addEventListener('scroll', update, { passive: true });
+    window.addEventListener('resize', update);
+    return () => {
+      if (typeof cancelAnimationFrame !== 'undefined') cancelAnimationFrame(raf);
+      ro?.disconnect();
+      window.removeEventListener('scroll', update);
+      window.removeEventListener('resize', update);
+    };
+  }, []);
+  // Screens without their own right-side actions get the global Add: a 44px
+  // circle "+" on phone, a filled "New card" pill on desktop.
+  const right =
+    props.right ??
+    (props.add === false ? null : (
+      <button class="nav-add" aria-label="Add card" onClick={() => navigate('add')}>
+        <Icon name="add" />
+        <span class="add-text">New card</span>
+      </button>
+    ));
   return (
-    <header class="navbar">
+    <header class={`navbar${scrolled ? ' scrolled' : ''}`}>
       <div class="left">
         {props.left ??
           ((props.backTo !== undefined || props.onBack) && (
@@ -63,7 +107,7 @@ export function NavBar(props: {
           ))}
       </div>
       <h1>{props.title}</h1>
-      <div class="right">{props.right}</div>
+      <div class="right">{right}</div>
     </header>
   );
 }

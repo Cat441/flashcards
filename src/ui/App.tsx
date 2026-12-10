@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'preact/hooks';
-import { useRoute, useToast, applyTheme, col, navigate, toast, useSession, useStorageStatus } from './state';
+import { useRoute, useToast, applyTheme, col, navigate, toast, useCol, useSession } from './state';
 import { Icon } from './components';
 import { AuthScreen } from './Auth';
 import { DeckList } from './DeckList';
@@ -16,17 +16,98 @@ import { Stats } from './Stats';
 
 const TABS = [
   { path: '', icon: 'decks', label: 'Decks' },
-  { path: 'add', icon: 'add', label: 'Add' },
   { path: 'browse', icon: 'browse', label: 'Browse' },
   { path: 'stats', icon: 'stats', label: 'Stats' },
   { path: 'settings', icon: 'settings', label: 'Settings' },
 ];
 
+// Deck colours for the sidebar rows (same swatches as the new-deck sheet).
+const DECK_COLORS = ['#5856d6', '#0e7c86', '#d96c00', '#c9346b', '#1e8a49', '#0a6ed1'];
+const deckColor = (id: number) => DECK_COLORS[((id % DECK_COLORS.length) + DECK_COLORS.length) % DECK_COLORS.length];
+
+/** Total cards due today across all real decks (filtered decks excluded). */
+function totalDue(): number {
+  let n = 0;
+  for (const d of col.sortedDecks()) {
+    if (d.dyn) continue;
+    const c = col.counts(d.id);
+    n += c.new + c.learn + c.review;
+  }
+  return n;
+}
+
+/** Opens Browse and puts the cursor in its search field. */
+function focusBrowseSearch() {
+  navigate('browse');
+  setTimeout(() => document.getElementById('browse-search')?.focus(), 60);
+}
+
+function Sidebar({ head, due }: { head: string | undefined; due: number }) {
+  const roots = col.deckTree();
+  return (
+    <aside class="sidebar" aria-label="Sidebar">
+      <div class="side-brand">
+        <span class="brand-tile">
+          <Icon name="decks" />
+        </span>
+        <b>Flashcards</b>
+      </div>
+      <button class="side-search" onClick={focusBrowseSearch}>
+        <Icon name="browse" />
+        Search cards
+        <kbd>⌘K</kbd>
+      </button>
+      <nav class="side-nav" aria-label="Sections">
+        {TABS.map((t) => (
+          <a
+            href={`#/${t.path}`}
+            class="side-item"
+            aria-current={(head ?? '') === t.path ? 'page' : undefined}
+          >
+            <Icon name={t.icon} />
+            {t.label}
+            {t.path === '' && due > 0 && <span class="side-badge">{due}</span>}
+          </a>
+        ))}
+      </nav>
+      {roots.length > 0 && (
+        <>
+          <div class="side-label">Your decks</div>
+          <div class="side-nav">
+            {roots.map((n) => {
+              const d = n.counts.new + n.counts.learn + n.counts.review;
+              return (
+                <button class="side-deck" onClick={() => navigate(`study/${n.deck.id}`)}>
+                  <i style={`background:${deckColor(n.deck.id)}`} />
+                  <span>{n.label}</span>
+                  {d > 0 && <b>{d}</b>}
+                </button>
+              );
+            })}
+          </div>
+        </>
+      )}
+      <div class="side-foot">
+        <div class="sync-card">
+          <Icon name="check" />
+          <div>
+            <b>On this device</b>
+            {/* The mockup says "Backed up / Last backup today", but the app
+                does not track a last-backup time, so the card states only
+                what is true: cards live here, back up from Settings. */}
+            <span>Your cards live on this device. Back up from Settings.</span>
+          </div>
+        </div>
+      </div>
+    </aside>
+  );
+}
+
 export function App() {
   const route = useRoute();
   const snap = useSession();
+  useCol();
   const [toastState, closeToast] = useToast();
-  const { status: storageStatus, dismissed: storageDismissed, dismiss: dismissStorage } = useStorageStatus();
   const [head, a, b] = route.path;
   // While signed out (Firebase configured, no account) the app shows only
   // the sign-in screen: no deck UI, so the previous account's data can
@@ -36,7 +117,6 @@ export function App() {
   // it mounts (or is already showing the deck).
   const [tourNonce, setTourNonce] = useState(0);
   const consumeTour = useCallback(() => setTourNonce(0), []);
-  const [tourActive, setTourActive] = useState(false);
   const replayTutorial = () => {
     const deck = col.sortedDecks().find((d) => {
       const c = col.counts(d.id);
@@ -62,13 +142,28 @@ export function App() {
     };
   }, []);
 
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        // Never hijack the shortcut while typing: Cmd/Ctrl+K in the editor
+        // would navigate to Browse and abandon unsaved card text.
+        const t = e.target as HTMLElement | null;
+        if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
+        e.preventDefault();
+        focusBrowseSearch();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
   let screen;
   switch (head ?? '') {
     case '':
       screen = <DeckList />;
       break;
     case 'study':
-      screen = <Study key={a} deckId={Number(a)} tourNonce={tourNonce} onTourConsumed={consumeTour} onTourActiveChange={setTourActive} />;
+      screen = <Study key={a} deckId={Number(a)} tourNonce={tourNonce} onTourConsumed={consumeTour} />;
       break;
     case 'browse':
       screen = <Browse />;
@@ -132,60 +227,52 @@ export function App() {
     screen = <AuthScreen />;
   }
 
-  const isIOS =
-    /iPad|iPhone|iPod/.test(navigator.userAgent) ||
-    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-  const isStandalone =
-    matchMedia('(display-mode: standalone)').matches ||
-    (navigator as Navigator & { standalone?: boolean }).standalone === true;
-  const showStorageWarning = inCollection && storageStatus && (!storageStatus.persisted || (isIOS && !isStandalone));
-  // The banner sits above the fixed study screen and covers its navbar
-  // (Done, counts, undo), which the guided tour points at; it waits while
-  // the tour is running and returns when the tour ends.
-  const showBanner = showStorageWarning && !(head === 'study' && tourActive);
+  const due = totalDue();
   const hideTabs = !inCollection || head === 'study' || head === 'add' || head === 'edit';
   return (
-    <>
-      {storageStatus && showBanner && !storageDismissed && (
-        <div class="storage-banner" role="alert">
-          <span>
-            {!storageStatus.persisted && <>Your cards live in this browser. Back up now and then. </>}
-            {isIOS && !isStandalone && <>Safari can also remove website data after seven days without site interaction. Install the Home Screen app before importing cards; its storage is separate from Safari tabs, so export a backup before switching. </>}
-            <a href="https://github.com/stevenfarless/flashcards/blob/main/docs/ios-storage.md" target="_blank" rel="noreferrer">iPhone storage guide</a>.
-          </span>
-          <button aria-label="Dismiss" onClick={dismissStorage}>
-            ✕
-          </button>
-        </div>
-      )}
-      {screen}
-      {!hideTabs && (
-        <nav class="tabbar" aria-label="Main">
-          <div class="tabbar-inner">
-            {TABS.map((t) => (
-              <a href={`#/${t.path}`} class={(head ?? '') === t.path ? 'active' : ''}>
-                <Icon name={t.icon} />
-                {t.label}
-              </a>
-            ))}
+    <div class="app">
+      {inCollection && <Sidebar head={head} due={due} />}
+      <div class="main">
+        {screen}
+        {!hideTabs && (
+          <nav class="tabbar" aria-label="Main">
+            <div class="tabbar-inner">
+              {TABS.map((t) => (
+                <a
+                  href={`#/${t.path}`}
+                  class={(head ?? '') === t.path ? 'active' : ''}
+                  onClick={(e) => {
+                    const el = e.currentTarget;
+                    el.classList.remove('pop');
+                    void el.offsetWidth;
+                    el.classList.add('pop');
+                    el.addEventListener('animationend', () => el.classList.remove('pop'), { once: true });
+                  }}
+                >
+                  <Icon name={t.icon} />
+                  {t.label}
+                  {t.path === '' && due > 0 && <span class="tab-badge">{due}</span>}
+                </a>
+              ))}
+            </div>
+          </nav>
+        )}
+        {toastState && (
+          <div class="toast" role="status">
+            <span>{toastState.msg}</span>
+            {toastState.action && (
+              <button
+                onClick={() => {
+                  toastState.action!.run();
+                  closeToast();
+                }}
+              >
+                {toastState.action.label}
+              </button>
+            )}
           </div>
-        </nav>
-      )}
-      {toastState && (
-        <div class="toast" role="status">
-          <span>{toastState.msg}</span>
-          {toastState.action && (
-            <button
-              onClick={() => {
-                toastState.action!.run();
-                closeToast();
-              }}
-            >
-              {toastState.action.label}
-            </button>
-          )}
-        </div>
-      )}
-    </>
+        )}
+      </div>
+    </div>
   );
 }

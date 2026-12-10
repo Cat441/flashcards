@@ -112,7 +112,7 @@ export function CustomStudy({ deckId }: { deckId: number }) {
   };
   return (
     <div class="screen">
-      <NavBar title="Custom Study" backTo="" />
+      <NavBar title="Custom Study" backTo="" add={false} />
       <div class="content">
         <p class="center muted" style="margin:0 0 12px">{deck.name}</p>
         <div class="group">

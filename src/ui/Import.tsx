@@ -86,7 +86,7 @@ export function ImportScreen() {
 
   return (
     <div class="screen">
-      <NavBar title="Import" backTo="" />
+      <NavBar title="Import" backTo="" add={false} />
       <div class="content">
         {pending ? (
           <CsvOptions

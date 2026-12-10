@@ -8,7 +8,7 @@ export function TagsScreen() {
   const tags = col.allTags();
   return (
     <div class="screen">
-      <NavBar title={`Tags (${tags.size})`} backTo="settings" />
+      <NavBar title={`Tags (${tags.size})`} backTo="settings" add={false} />
       <div class="content">
         {tags.size === 0 && <div class="empty-state">No tags yet.</div>}
         <div class="group">
@@ -53,7 +53,7 @@ export function NotetypesScreen() {
   for (const n of col.notes.values()) counts.set(n.notetypeId, (counts.get(n.notetypeId) ?? 0) + 1);
   return (
     <div class="screen">
-      <NavBar title="Note Types" backTo="settings" />
+      <NavBar title="Note Types" backTo="settings" add={false} />
       <div class="content">
         <div class="group">
           {[...col.notetypes.values()].map((nt) => (
@@ -75,7 +75,7 @@ export function NotetypeEditor({ id }: { id: number }) {
   const inUse = [...col.notes.values()].some((n) => n.notetypeId === id);
   return (
     <div class="screen">
-      <NavBar title={nt.name} backTo="notetypes" />
+      <NavBar title={nt.name} backTo="notetypes" add={false} />
       <div class="content">
         <div class="group-title">Fields</div>
         <div class="group">

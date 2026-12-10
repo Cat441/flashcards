@@ -76,6 +76,7 @@ export function CardInfo(props: { cardId: number; onClose?: () => void }) {
     <div class="screen" style="min-height:auto">
       <NavBar
         title="Card Info"
+        add={false}
         left={
           props.onClose ? (
             <button class="text-btn" onClick={props.onClose}>
