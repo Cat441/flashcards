@@ -1,4 +1,5 @@
 import { difficultyShifted } from './fsrs';
+import { orderByDeviceStream } from './event-order';
 import { nextStates } from './scheduler';
 import { CardState, RevlogType, type Card, type Rating, type ReviewEvent, type Revlog } from './types';
 
@@ -45,15 +46,6 @@ function applySnapshot(local: Card, snapshot: Card, homeDeckId: number): Card {
   delete next.odid;
   delete next.odue;
   return next;
-}
-
-function compareEvents(a: ReviewEvent, b: ReviewEvent): number {
-  return (
-    a.occurredAt - b.occurredAt ||
-    a.deviceId.localeCompare(b.deviceId) ||
-    a.deviceSequence - b.deviceSequence ||
-    a.eventId.localeCompare(b.eventId)
-  );
 }
 
 function sameEventPayload(a: ReviewEvent, b: ReviewEvent): boolean {
@@ -175,7 +167,7 @@ export function replayReviewEvents(
     }
     if (!prior) unique.set(event.eventId, event);
   }
-  const events = [...unique.values()].sort(compareEvents);
+  const events = orderByDeviceStream([...unique.values()]);
   if (!events.length) return { card: localCard, revlogs: [], eventIds: [] };
 
   const minBaseRev = Math.min(...events.map((event) => event.baseRev));
