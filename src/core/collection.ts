@@ -1455,16 +1455,24 @@ export class Collection {
 
   repositionNew(ids: number[], start: number, step = 1, shift = false) {
     this.transact('Reposition', () => {
-      const cards = ids.map((id) => this.cards.get(id)!).filter((c) => c && c.state === CardState.New);
+      const uniqueIds = [...new Set(ids)];
+      const cards = uniqueIds.map((id) => this.cards.get(id)!).filter((c) => c && c.state === CardState.New);
+      const updateDue = (card: Card, due: number) => {
+        if (card.due === due) return;
+        const baseState = CLONE(card);
+        const now = this.clock();
+        this.put('cards', { ...card, due, mod: now });
+        this.recordManualEvent(baseState, this.cards.get(card.id)!, { action: 'patch', patch: { due } }, now);
+      };
       if (shift) {
         const span = cards.length * step;
         for (const c of this.cards.values()) {
-          if (c.state === CardState.New && c.due >= start && !ids.includes(c.id)) {
-            this.put('cards', { ...c, due: c.due + span });
+          if (c.state === CardState.New && c.due >= start && !uniqueIds.includes(c.id)) {
+            updateDue(c, c.due + span);
           }
         }
       }
-      cards.sort((a, b) => a.due - b.due).forEach((c, i) => this.put('cards', { ...c, due: start + i * step }));
+      cards.sort((a, b) => a.due - b.due).forEach((c, i) => updateDue(c, start + i * step));
     });
   }
 
