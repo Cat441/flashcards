@@ -132,8 +132,8 @@ every other user:
   `request.auth.uid == uid`. Unauthenticated access is denied outright.
 - Events are append-only in sync: create with a valid wire shape
   (`v` 1–3, `kind` review/manual, `eventId` equal to the doc id,
-  `deviceId`, `deviceSequence` ≥ 1, `lamport` ≥ 1, `baseHash`,
-  `eventHash`); no update. The owner may delete their own event docs,
+  `cardUid`, `deviceId`, `deviceSequence` ≥ 1, `lamport` ≥ 1);
+  no update. The owner may delete their own event docs,
   only as part of account deletion (see below): that weakens
   append-only for the owner alone — an owner can delete their own
   history — while per-user isolation still holds, since the rule
