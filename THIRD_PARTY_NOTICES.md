@@ -82,9 +82,9 @@ npm run check:licenses
 
 ## Anki behavioral reference and trademark
 
-[Anki](https://github.com/ankitects/anki) is licensed under the GNU Affero General Public License, version 3 or later, with separately licensed components documented by its maintainers. Its source is not a dependency of this project and no Anki source files are vendored here.
+[Anki](https://github.com/ankitects/anki) is licensed under the GNU Affero General Public License, version 3 or later, with separately licensed components documented by its maintainers. The reviewed reference is pinned to Anki commit [`febb91b990ff4f818ca7f7837ace47e51de2f724`](https://github.com/ankitects/anki/commit/febb91b990ff4f818ca7f7837ace47e51de2f724), including [`rslib/src/scheduler/fsrs/memory_state.rs`](https://github.com/ankitects/anki/blob/febb91b990ff4f818ca7f7837ace47e51de2f724/rslib/src/scheduler/fsrs/memory_state.rs).
 
-The TypeScript scheduler is a separate implementation written to reproduce documented and observed Anki scheduling behavior. Anki source was consulted as a behavioral reference; the reviewed TypeScript code uses a different structure and data flow from the Rust implementation. This project does not incorporate Anki's AGPL source code. Any future source-level reuse from Anki requires a separate license review before it is added.
+The TypeScript scheduler is a separate implementation written to reproduce Anki scheduling behavior. In particular, `memoryFromRevlog()` implements the same truncated-history and memory-state reconstruction behavior using a different TypeScript data flow from Anki's Rust implementation. The reviewed repository contains no vendored Anki source files or verbatim Anki code. Anki is a behavioral reference, not a code dependency. This is a provenance finding, not a legal opinion on every possible non-literal adaptation; any future source-level reuse from Anki requires a separate AGPL review before it is added.
 
 Anki is a trademark of Ankitects Pty Ltd. Flashcards is an independent project and is not affiliated with or endorsed by Ankitects. The application uses Anki-related names only to describe file-format and scheduling compatibility; it does not use Anki's name or logo as its product branding.
 
