@@ -2,6 +2,7 @@
 // IndexedDB stays the source of truth while offline; conflicts resolve last-write-wins per record.
 import type { Collection } from '../core/collection';
 import { MAX_PUSH, type SyncRequest, type SyncResponse, type SyncRow } from './protocol';
+import { WORKER_SYNC_META_NAME } from './workerMarker';
 import { importRows, type CardStoreRow } from '../importers/ankidb';
 
 export type Transport = (req: SyncRequest) => Promise<SyncResponse>;
@@ -100,8 +101,14 @@ export const httpTransport: Transport = async (req) => {
   return res.json();
 };
 
-/** The signed-in identity, or null when the app isn't served by the Worker (static hosting, dev). */
+/** True when this page was served by the Cloudflare Worker, which injects the marker meta tag into the HTML. False on static hosting, in `vite dev`, and in tests, where there is no document. */
+export function isWorkerServed(): boolean {
+  return typeof document !== 'undefined' && document.querySelector(`meta[name="${WORKER_SYNC_META_NAME}"]`) !== null;
+}
+
+/** The signed-in identity, or null when the app isn't served by the Worker (static hosting, dev). No request is made when the Worker marker is absent: a probe that 404s is logged by the browser even though the failure is caught. */
 export async function serverIdentity(): Promise<{ email: string } | null> {
+  if (!isWorkerServed()) return null;
   try {
     const res = await api('/api/me');
     if (!res.headers.get('content-type')?.includes('application/json')) return null;
@@ -112,8 +119,9 @@ export async function serverIdentity(): Promise<{ email: string } | null> {
   }
 }
 
-/** Loads deck content from D1 through the Worker; skipped when the version hasn't changed. */
+/** Loads deck content from D1 through the Worker; skipped when the version hasn't changed. Throws without fetching when the app isn't served by the Worker. */
 export async function loadServerContent(col: Collection, force = false): Promise<number> {
+  if (!isWorkerServed()) throw new Error('Deck content is only available when the app is served by the Cloudflare Worker');
   const res = await api('/api/content');
   const { version, rows } = (await res.json()) as { version: string; rows: CardStoreRow[] };
   if (!force && col.localMeta.contentVersion === version) return 0;
