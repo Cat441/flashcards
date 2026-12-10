@@ -38,6 +38,8 @@ class FakeFirestoreBackend implements FirestoreBackend {
   rejectCounterWrites = false;
   /** Event ids hidden from queryCollection (partial delivery); gap fill bypasses this. */
   dropPullIds = new Set<string>();
+  /** Event ids hidden from the targeted gap fill as well (gap persists). */
+  dropGapFillIds = new Set<string>();
   /** Collection whose queryCollection throws (mid-pull kill). */
   failQueryCollection: string | null = null;
   getAllCalls = 0;
@@ -141,7 +143,7 @@ class FakeFirestoreBackend implements FirestoreBackend {
     this.queryByDeviceCalls++;
     const wanted = new Set(sequences);
     return [...this.events.entries()]
-      .filter(([_, s]) => s.data.deviceId === deviceId && wanted.has(s.data.deviceSequence as number))
+      .filter(([id, s]) => s.data.deviceId === deviceId && wanted.has(s.data.deviceSequence as number) && !this.dropGapFillIds.has(id))
       .map(([id, s]) => ({ id, data: s.data, receivedAtMs: s.receivedAtMs }));
   }
 
@@ -227,6 +229,7 @@ async function syncAll(...devices: Device[]) {
   for (let round = 0; round < 2; round++) {
     for (const d of devices) await d.client.sync();
   }
+  for (const d of devices) refresh(d);
 }
 
 const DERIVED_FIELDS = ['state', 'due', 'ivl', 'ease', 'reps', 'lapses', 'stability', 'difficulty', 'rev'] as const;
@@ -250,6 +253,15 @@ function pendingEventIds(col: Collection): string[] {
 
 async function answer(device: Device, rating: 1 | 2 | 3 | 4) {
   await device.col.answer(device.card.id, rating, 0);
+  refresh(device);
+}
+
+/**
+ * Cards are replaced, never mutated, so a device's held card object goes
+ * stale after any sync that replays or pulls. Re-read it from the map
+ * before comparing derived state.
+ */
+function refresh(device: Device) {
   device.card = device.col.cards.get(device.card.id)!;
 }
 
@@ -426,11 +438,9 @@ describe('Firestore sync transport (fake backend)', () => {
     const fake = new FakeFirestoreBackend();
     const a = await makeDevice(fake);
     const b = await makeSecondDevice(fake, a);
-    const c = await makeSecondDevice(fake, a);
     await answer(a, 3);
     await a.client.sync();
     await b.client.sync();
-    await c.client.sync();
     await answer(a, 1);
     await a.client.sync();
     fake.failQueryCollection = 'cards';
@@ -443,8 +453,10 @@ describe('Firestore sync transport (fake backend)', () => {
     fake.clock.now += 2000;
     await b.client.sync();
     expect(b.client.status.state).toBe('idle');
-    expectSameDerivedState(b.card, c.card);
-    expect(revlogSignature(b.col)).toEqual(revlogSignature(c.col));
+    refresh(a);
+    refresh(b);
+    expectSameDerivedState(b.card, a.card);
+    expect(revlogSignature(b.col)).toEqual(revlogSignature(a.col));
   });
 
   it('late event within the lookback is delivered; outside it, the daily sweep catches it (§4.4)', async () => {
@@ -471,6 +483,8 @@ describe('Firestore sync transport (fake backend)', () => {
     fake.clock.now = NOW + 25 * HOUR;
     await b.client.sync();
     expect(b.col.events.size).toBe(3);
+    refresh(a);
+    refresh(b);
     expectSameDerivedState(a.card, b.card);
   });
 
@@ -483,6 +497,7 @@ describe('Firestore sync transport (fake backend)', () => {
     await answer(a, 3);
     const seq2 = [...a.col.events.values()].find((e) => e.deviceSequence === 2)!;
     fake.dropPullIds.add(seq2.eventId);
+    fake.dropGapFillIds.add(seq2.eventId);
     await a.client.sync();
     await b.client.sync();
     expect(b.col.events.size).toBe(2);
@@ -490,12 +505,15 @@ describe('Firestore sync transport (fake backend)', () => {
     expect(vector.gaps.map((g) => g.seq)).toEqual([2]);
     expect(b.client.getSyncPendingCardUids()).toContain(a.card.uid);
     // The pull still drops seq 2, so only the targeted sweep can fill it.
+    fake.dropGapFillIds.delete(seq2.eventId);
     const fillCalls = fake.queryByDeviceCalls;
     await b.client.sync();
     expect(fake.queryByDeviceCalls).toBeGreaterThan(fillCalls);
     expect(b.col.events.size).toBe(3);
     expect(b.client.getState().devices[a.col.deviceId].gaps).toEqual([]);
     expect(b.client.getSyncPendingCardUids()).toEqual([]);
+    refresh(a);
+    refresh(b);
     expectSameDerivedState(a.card, b.card);
     expect(revlogSignature(a.col)).toEqual(revlogSignature(b.col));
   });
@@ -509,6 +527,7 @@ describe('Firestore sync transport (fake backend)', () => {
     await answer(a, 3);
     const seq2 = [...a.col.events.values()].find((e) => e.deviceSequence === 2)!;
     fake.dropPullIds.add(seq2.eventId);
+    fake.dropGapFillIds.add(seq2.eventId);
     await a.client.sync();
     await b.client.sync();
     expect(b.client.getState().devices[a.col.deviceId].gaps.map((g) => g.seq)).toEqual([2]);

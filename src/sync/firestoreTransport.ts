@@ -88,8 +88,8 @@ export function isRetryableError(error: unknown): boolean {
 
 /** Canonical-order comparison of counted-through markers (§13.1). */
 export function counterExtends(next: CountedThrough | null, prev: CountedThrough | null): boolean {
-  if (!prev) return true;
   if (!next) return false;
+  if (!prev) return true;
   if (next.lamport !== prev.lamport) return next.lamport > prev.lamport;
   if (next.deviceId !== prev.deviceId) return next.deviceId > prev.deviceId;
   return next.eventId > prev.eventId;
@@ -437,7 +437,7 @@ export class FirestoreSyncClient implements SyncClientLike {
           const note = data as Note;
           const pendingAdvance = this.state.noteBasesPendingAdvance[note.uid];
           if (pendingAdvance && pendingAdvance.rev === note.rev) {
-            this.state.noteBases[note.uid] = { ...pendingAdvance };
+            this.col.setNoteBase(note.uid, { ...pendingAdvance });
             delete this.state.noteBasesPendingAdvance[note.uid];
           }
         }
@@ -552,15 +552,15 @@ export class FirestoreSyncClient implements SyncClientLike {
         }
         if (name === 'notes') {
           const remote = data as unknown as Note;
-          const base = this.state.noteBases[remote.uid] ?? null;
+          const base = this.col.getNoteBase(remote.uid);
           const result = this.col.applyNoteDoc(remote, base);
           if (result.applied && result.wholesale) {
             // Wholesale: the remote doc is the new common state.
-            this.state.noteBases[remote.uid] = {
+            this.col.setNoteBase(remote.uid, {
               fields: [...result.note.fields],
               tags: [...result.note.tags],
               rev: result.note.rev,
-            };
+            });
           } else if (result.applied) {
             // Merge: the base stays at the common ancestor until this
             // merged snapshot is acked on push (see pushRecords). A

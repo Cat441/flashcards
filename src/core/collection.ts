@@ -155,6 +155,16 @@ export class Collection {
   /** Open same-field conflicts recorded by the Firestore pull (§11). */
   syncConflicts: SyncConflict[] = [];
   /**
+   * Per-field merge bases for notes (§11): the last snapshot both sides
+   * are known to share. Persisted in meta `noteBases`. The base is
+   * captured at edit time (see put): the pre-edit snapshot is the common
+   * ancestor of the local edit and any concurrent remote edit, which no
+   * push/pull-time snapshot can recover for a note that was never synced.
+   * It advances only on a wholesale pull or when a merged snapshot is
+   * acked on push (FirestoreSyncClient).
+   */
+  noteBases = new Map<string, NoteMergeBase>();
+  /**
    * Uids of locally deleted rows (`${store}:${numericId}` -> uid), stashed
    * at deletion time so the sync engine can address the server doc and its
    * tombstone after the row is gone. Persisted in meta `deletedUids`.
@@ -205,6 +215,8 @@ export class Collection {
     this.syncState = st?.clientId ? st : { clientId: randomGuid().replace(/[^a-zA-Z0-9]/g, 'x'), cursor: 0 };
     this.firestoreSyncState = loadFirestoreSyncState(meta.find((m) => m.key === 'firestoreSyncState')?.value);
     this.syncConflicts = loadSyncConflicts(meta.find((m) => m.key === 'syncConflicts')?.value);
+    const bases = meta.find((m) => m.key === 'noteBases')?.value as [string, NoteMergeBase][] | undefined;
+    this.noteBases = new Map(bases ?? []);
     const deleted = meta.find((m) => m.key === 'deletedUids')?.value as [string, string][] | undefined;
     this.deletedUids = new Map(deleted ?? []);
     const dev = meta.find((m) => m.key === 'device')?.value as { deviceId?: string } | undefined;
@@ -387,6 +399,27 @@ export class Collection {
   }
 
   private put<T extends { id: number }>(store: StoreName, value: T) {
+    // First local edit of a note with no established merge base: capture
+    // the pre-edit snapshot as the base (§11). The base is the common
+    // ancestor of this edit and any concurrent remote edit; it must be
+    // taken here, because by push time only the new state survives, and a
+    // push-time snapshot would make the next merge discard the local edit.
+    // Skipped for remote applies (applyingRemote), for undo restores (no
+    // open transaction), and once a base exists or an edit is already
+    // pending (the base is the snapshot before the FIRST unpushed edit).
+    if (store === 'notes' && !this.applyingRemote && this.op) {
+      const old = this.mapFor('notes').get(value.id) as Note | undefined;
+      const next = value as unknown as Note;
+      if (
+        old &&
+        !this.syncJournal.has(`notes:${value.id}`) &&
+        !this.noteBases.has(next.uid) &&
+        JSON.stringify({ fields: old.fields, tags: old.tags, notetypeId: old.notetypeId }) !==
+          JSON.stringify({ fields: next.fields, tags: next.tags, notetypeId: next.notetypeId })
+      ) {
+        this.setNoteBase(next.uid, { fields: [...old.fields], tags: [...old.tags], rev: old.rev });
+      }
+    }
     // Record the prior row before stampIdentity can mutate a passed-in object.
     this.record(store, value.id);
     this.stampIdentity(store, value);
@@ -861,6 +894,16 @@ export class Collection {
 
   getSyncConflicts(): SyncConflict[] {
     return [...this.syncConflicts];
+  }
+
+  /** The per-field merge base for a note, or null when never established. */
+  getNoteBase(uid: string): NoteMergeBase | null {
+    return this.noteBases.get(uid) ?? null;
+  }
+
+  setNoteBase(uid: string, base: NoteMergeBase) {
+    this.noteBases.set(uid, base);
+    this.queuePut('meta', 'noteBases', { key: 'noteBases', value: [...this.noteBases.entries()] });
   }
 
   recordSyncConflict(conflict: SyncConflict) {

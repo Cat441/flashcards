@@ -87,8 +87,6 @@ export interface FirestoreSyncState {
   lastCounterCheck: number;
   /** Event ids whose server copy differs from the outbox payload: never retried, surfaced, never overwritten (§3). */
   quarantinedEventIds: string[];
-  /** Last pushed/pulled note snapshot per note uid, for per-field merge (§11). */
-  noteBases: Record<string, NoteMergeBase>;
   /**
    * Merged snapshots waiting to become the base. The base is the last
    * version both sides have seen: a pure local edit must NOT advance it
@@ -126,7 +124,6 @@ export function defaultFirestoreSyncState(): FirestoreSyncState {
     lastCounterWrite: null,
     lastCounterCheck: 0,
     quarantinedEventIds: [],
-    noteBases: {},
     noteBasesPendingAdvance: {},
     tombstones: {},
     syncPendingCardUids: [],
@@ -144,7 +141,6 @@ export function loadFirestoreSyncState(raw: unknown): FirestoreSyncState {
     ...state,
     cursors: { ...base.cursors, ...(state.cursors ?? {}) },
     devices: state.devices ?? {},
-    noteBases: state.noteBases ?? {},
     noteBasesPendingAdvance: state.noteBasesPendingAdvance ?? {},
     tombstones: state.tombstones ?? {},
     quarantinedEventIds: state.quarantinedEventIds ?? [],
