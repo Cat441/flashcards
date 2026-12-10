@@ -404,8 +404,14 @@ describe('revlog factor records shifted FSRS difficulty', () => {
   });
 
   it('preview answers use the card’s stored difficulty in FSRS mode', async () => {
-    const { col } = await make(1);
-    const card = [...col.cards.values()][0];
+    const persistence = new MemoryPersistence();
+    const col = new Collection(persistence);
+    col.clock = () => T0;
+    await col.load();
+    const deck = col.getOrCreateDeck('Undo');
+    const note = col.addNote(NT_BASIC, ['front', 'back'], [], deck.id);
+    const card = col.cardsOfNote(note.id)[0];
+    await col.flush();
     col.bulk('setup', (api) => {
       api.putCard({ ...card, state: CardState.Review, ivl: 5, ease: 2.5, stability: 10, difficulty: 5, due: col.today });
     });
@@ -512,7 +518,7 @@ describe('durable review event log', () => {
     });
 
     await col.flush();
-    const reloaded = new Collection(col.persistence);
+    const reloaded = new Collection(persistence);
     reloaded.clock = () => T0;
     await reloaded.load();
     await reloaded.replayStoredEvents();
