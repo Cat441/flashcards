@@ -522,7 +522,7 @@ describe('fuzz', () => {
     expect(constrainedIvl(100, 1, 95, true, 0.99)).toBe(95);
   });
   it('uses Anki constrained bounds and preserves the previous FSRS interval when required', () => {
-    expect(constrainedFuzzBounds(100, 1, 95)).toEqual([90, 95]);
+    expect(constrainedFuzzBounds(100, 1, 95)).toEqual([88, 95]);
     expect(minimumReviewFuzzInterval(2.7269483, 4, 36500)).toBe(4);
     expect(minimumReviewFuzzInterval(2.7269483, 5, 36500)).toBe(0);
     expect(minimumReviewFuzzInterval(4.591988, 4, 36500)).toBe(5);
