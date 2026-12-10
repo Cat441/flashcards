@@ -157,6 +157,33 @@ describe('deterministic review replay', () => {
     expect(replay.eventIds).toEqual(['event-z', 'event-a']);
   });
 
+  it('replays manual scheduling patches without manufacturing review rows', () => {
+    const base = card();
+    const event: ReviewEvent = {
+      v: 1,
+      eventId: 'manual-patch',
+      kind: 'manual',
+      cardUid: base.uid,
+      deckUid: 'home-deck-uid',
+      deviceId: 'device-a',
+      deviceSequence: 1,
+      occurredAt: NOW + 1_000,
+      baseRev: base.rev,
+      baseState: { ...base },
+      rating: 0,
+      timeMs: 0,
+      sched: null,
+      manual: { action: 'patch', patch: { suspended: true, flag: 3 } },
+      result: {
+        card: { ...base, suspended: true, flag: 3, rev: base.rev + 1, mod: NOW + 1_000 },
+      },
+      delivery: 'pending',
+    };
+    const replay = replayReviewEvents(base, [event], 77);
+    expect(replay.card).toMatchObject({ suspended: true, flag: 3, deckId: 77, rev: 2 });
+    expect(replay.revlogs).toEqual([]);
+  });
+
   it('rejects inconsistent base snapshots at the same base revision', () => {
     const base = card();
     const a = reviewEvent(base, 3, 'device-a', 1, NOW + 1_000, 'event-a');
