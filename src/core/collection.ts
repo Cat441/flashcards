@@ -375,6 +375,7 @@ export class Collection {
    */
   private migrateReviewEvent(event: ReviewEvent): ReviewEvent {
     if (event.v === 2) return event;
+    if (event.v !== 1) throw new Error(`Unsupported review event schema version: ${event.v}`);
     if (event.kind === 'review' && event.sched) {
       const { revlogs = [], ...sched } = event.sched;
       const baseMemoryState =
@@ -777,6 +778,7 @@ export class Collection {
       if (
         event.v !== 2 ||
         !event.eventId ||
+        (event.kind !== 'review' && event.kind !== 'manual') ||
         !event.cardUid ||
         event.baseState.uid !== event.cardUid ||
         event.result.card.uid !== event.cardUid ||
@@ -794,6 +796,8 @@ export class Collection {
         (event.kind === 'review' &&
           (!event.sched || event.rating < 1 || event.rating > 4 || !event.result.revlog)) ||
         (event.kind === 'manual' && (!event.manual || event.rating !== 0)) ||
+        (event.kind === 'manual' && !['forget', 'setDueDate', 'patch'].includes(event.manual!.action)) ||
+        (event.kind === 'review' && !['fsrs', 'sm2'].includes(event.sched!.scheduler)) ||
         (event.result.revlog && event.result.revlog.eventId !== event.eventId)
       ) {
         throw new Error(`Review event ${event.eventId} has an invalid operation or result envelope.`);
