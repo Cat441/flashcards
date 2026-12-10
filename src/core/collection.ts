@@ -772,9 +772,10 @@ export class Collection {
       const { delivery: _delivery, ...body } = event;
       return JSON.stringify(body);
     };
-    for (const event of remoteEvents) {
+    for (const rawEvent of remoteEvents) {
+      const event = this.migrateReviewEvent(rawEvent);
       if (
-        event.v !== 1 ||
+        event.v !== 2 ||
         !event.eventId ||
         !event.cardUid ||
         event.baseState.uid !== event.cardUid ||
