@@ -209,7 +209,6 @@ The roadmap lives on the [project board](https://github.com/users/stevenfarless/
 
 - Sync with AnkiWeb is not implemented.
 - Syncing media files. Images and audio from `.apkg` imports stay in the browser that imported them.
-- Exporting `.apkg` packages. Export is JSON or tab-separated text.
 - Image occlusion, type-in-the-answer comparison, TTS, LaTeX/MathJax rendering, and card
   JavaScript (scripts are stripped for safety).
 - Nested cloze deletions.
