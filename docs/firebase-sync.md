@@ -8,24 +8,15 @@ transport; they are not committed to this repo. This file summarises the
 implemented behaviour, and `tests/firestore-sync.test.ts` is the
 executable form of the test plan.
 
-> **Real-Firestore verification is pending: no Firebase project exists for
-> this app yet.** The only Firebase project on record is the RSS Reader's
-> `rss-reader-8a16d`, which must not be reused. Until the owner creates a
-> project for this app, enables Email/Password + Google Auth, and supplies
-> `VITE_FIREBASE_*` via GitHub Actions secrets (see `docs/firebase-auth.md`),
-> the app runs local-only and no Firestore code path executes in production.
-> Everything below marked "verified" was verified against the in-memory fake
-> backend in `tests/firestore-sync.test.ts`, not against live Firestore.
-> The real SDK backend (`RealFirestoreBackend` in
-> `src/sync/firestoreBackend.ts`) is untested against a live project: after
-> project creation, run the two-device scenario against real Firestore and
-> the rules tests from issue #35 before calling this done. The security
-> rules themselves (`firestore.rules`, issue #35) are tested against the
-> Firestore emulator in `tests/firestore-rules.test.ts` — that proves the
-> rules as written, not that they are deployed: deploying them is a
-> console-side step after project creation (see "Security rules" below),
-> and account deletion against real Firestore is likewise unverified
-> until then.
+> **Status: live.** The Firebase project for this app exists
+> (`flashcards-ab977`); Auth is verified live (issue #33) and Firestore sync
+> is verified live against real Firestore (issue #138). The only other
+> Firebase project on record is the RSS Reader's `rss-reader-8a16d`, which
+> must not be reused. Everything below marked "verified" was verified
+> against the in-memory fake backend in `tests/firestore-sync.test.ts`,
+> not against live Firestore, unless noted otherwise. Two-session sync and
+> offline reconnection are still pending live verification under issue #34,
+> and in-app account deletion under issue #35.
 
 ## Layout
 
@@ -160,9 +151,10 @@ Tests: `tests/firestore-rules.test.ts` runs the rules against the
 Firestore emulator (`npm run test:rules`; CI `rules` job, Node 24 —
 the rules library needs it). Deploy after project creation, from the
 repo root: `firebase deploy --only firestore:rules` (indexes ship
-alongside: `firebase deploy --only firestore:indexes`). Until the
-rules are deployed, the transport relies on client-side checks only —
-do not treat that as an access boundary.
+alongside: `firebase deploy --only firestore:indexes`). The rules are
+deployed for this app's project; until they are deployed, the transport
+relies on client-side checks only — do not treat that as an access
+boundary.
 
 ## Account deletion (issue #35)
 

@@ -127,7 +127,7 @@ checker that tells you plainly whether a new version is ready.
 
 ## Data storage and iPhone Safari
 
-The collection is stored locally in IndexedDB, in a per-account database when signed in. This app does not currently sync or keep a server-side copy. Export backups regularly, especially before changing browsers, reinstalling the app, or clearing website data.
+The collection is stored locally in IndexedDB, in a per-account database when signed in. When signed in, review events and collection data also sync to Firestore; media stays on the device. Export backups regularly, especially before changing browsers, reinstalling the app, or clearing website data.
 
 On iPhone, Safari's Intelligent Tracking Prevention can remove script-writable website data, including IndexedDB and service-worker data, after seven days of Safari use without interaction with the site. A Home Screen web app is exempt from that specific seven-day cleanup rule. Its storage is isolated from Safari's browser context, so install the app first and then use its Home Screen icon consistently.
 
@@ -135,12 +135,12 @@ See [iOS Safari storage and backup guidance](docs/ios-storage.md) for the instal
 
 ## Sync
 
-Device sync over Firestore is built and covered by tests, but it is not live
-yet: it needs a Firebase project for this app before any sync code runs in
-production. Until then the app is local-only and your data lives on your
-device. Firebase Auth sign-in is available when the app is configured with a
-Firebase project (see docs/firebase-auth.md); each account keeps a separate
-collection on the device. See docs/firebase-sync.md for the current state.
+Device sync over Firestore is live. The app has a Firebase project
+(`flashcards-ab977`); signed-in accounts sync review events and collection
+data between devices. Sync covers text and data only: images and audio stay
+on the device that imported them. Each account keeps a separate collection
+on the device. See docs/firebase-sync.md for the current state and
+docs/firebase-auth.md for sign-in.
 
 ## Import and export
 
@@ -194,8 +194,8 @@ Pages; adjust it if you deploy under a different path.
 
 The app runs local-only from static hosting: when no backend serves the app, the `/api` calls
 fail gracefully, and study, import, and review history work entirely from IndexedDB. Sync
-between devices is not live yet; see Sync above. Firebase Auth sign-in is
-available when the app is configured (docs/firebase-auth.md).
+between devices is live for signed-in accounts; see Sync above. Firebase Auth sign-in is
+available (docs/firebase-auth.md).
 
 The `worker/` directory still holds the upstream Cloudflare Worker (Access JWT check, D1
 content API, UserState Durable Object). This fork does not deploy it, and it is slated for
@@ -207,9 +207,7 @@ The roadmap lives on the [project board](https://github.com/users/stevenfarless/
 
 ## Not implemented
 
-- Sync between devices. The Firestore transport is built and tested, but no Firebase project
-  exists for this app yet, so sync does not run in production. Sync with AnkiWeb is also not
-  implemented.
+- Sync with AnkiWeb is not implemented.
 - Syncing media files. Images and audio from `.apkg` imports stay in the browser that imported them.
 - Exporting `.apkg` packages. Export is JSON or tab-separated text.
 - Image occlusion, type-in-the-answer comparison, TTS, LaTeX/MathJax rendering, and card

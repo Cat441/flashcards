@@ -6,13 +6,13 @@ account its own collection on the device; Firestore sync is a separate step
 
 ## Status
 
-The app ships with Auth wired up but **unconfigured**: no Firebase project
-exists for this app yet, so the deployed app runs local-only exactly as
-before, with no sign-in screen. Creating the project and supplying its
-config is a console-side step for the owner (below). Until then, nothing
-about the local-only experience changes.
+The app is configured with the Firebase project for this app
+(`flashcards-ab977`, Spark / no-cost plan, no billing): Auth is verified
+live (issue #33) and the deployed app offers sign-in. The config is supplied
+as `VITE_FIREBASE_*` build-time environment variables via GitHub Actions
+secrets (below). Do not commit config values to the repo.
 
-## Creating the Firebase project (owner step, not done)
+## Creating the Firebase project (done 2026-12-11; kept as a record for forks)
 
 1. In the [Firebase console](https://console.firebase.google.com/), create a
    new project (Spark / no-cost plan; do **not** enable billing — Blaze is
