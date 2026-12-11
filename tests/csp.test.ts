@@ -48,9 +48,17 @@ describe('Content-Security-Policy', () => {
 
   it('keeps network, plugins, and frames same-origin or off', () => {
     const directives = policy();
-    // The only fetch calls are same-origin relative /api/* paths (inert on
-    // static hosting); no third-party calls exist.
-    expect(directives.get('connect-src')).toEqual(["'self'"]);
+    // connect-src allows 'self' plus the three Firebase hosts the JS SDK
+    // needs: identitytoolkit.googleapis.com for Auth sign-in/sign-up,
+    // securetoken.googleapis.com for ID-token refresh, and
+    // firestore.googleapis.com for Firestore reads/writes. No other
+    // third-party hosts are allowed; object-src and frame-src stay off.
+    expect(directives.get('connect-src')).toEqual([
+      "'self'",
+      'https://identitytoolkit.googleapis.com',
+      'https://securetoken.googleapis.com',
+      'https://firestore.googleapis.com',
+    ]);
     expect(directives.get('object-src')).toEqual(["'none'"]);
     expect(directives.get('frame-src')).toEqual(["'none'"]);
     expect(directives.get('base-uri')).toEqual(["'self'"]);
