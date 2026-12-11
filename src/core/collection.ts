@@ -58,6 +58,14 @@ export interface PendingDeckDelete {
   cards: Card[];
   /** Notes of the subtree cards, pre-delete state. */
   notes: Note[];
+  /**
+   * Cards owned by the subtree but claimed by a filtered deck outside it
+   * (odid in the subtree, deckId outside, #135). They stay live in that
+   * deck during the window — only the snapshot is taken at begin — and are
+   * deleted at finalize unless the user re-homed them meanwhile, or
+   * restored to the filtered deck at cancel.
+   */
+  claimedCards: Card[];
   /** Cards actually deleted (those in non-dyn decks); the rest returned home. */
   deletedCardIds: number[];
   /** Notes orphaned by the delete. */
@@ -1793,6 +1801,7 @@ export class Collection {
     // Card deletion is final (see deleteCardsAndOrphanNotes), so the whole
     // deck delete is not undoable either: undo could not restore the cards.
     const subtree = this.deckAndChildren(deckId);
+    const subtreeIds = new Set(subtree.map((d) => d.id));
     this.transact(
       'Delete deck',
       () => {
@@ -1801,6 +1810,13 @@ export class Collection {
       // would otherwise be deleted before the filtered deck empties into
       // it, stranding cards with a deckId pointing at a deleted deck.
       for (const d of subtree) if (d.dyn) this.emptyFiltered(d.id);
+      // Cards owned by the subtree but claimed by a filtered deck outside
+      // it would otherwise be left with a dead odid (#135): they belong
+      // to the deleted deck, so they are deleted with it.
+      const claimed = [...this.cards.values()].filter(
+        (c) => c.odid !== undefined && subtreeIds.has(c.odid) && !subtreeIds.has(c.deckId),
+      );
+      this.deleteCardsAndOrphanNotes(claimed.map((c) => c.id));
       for (const d of [...subtree].reverse()) {
         const cards = [...this.cards.values()].filter((c) => c.deckId === d.id);
         this.deleteCardsAndOrphanNotes(cards.map((c) => c.id));
@@ -1838,7 +1854,15 @@ export class Collection {
     if (!subtree.length || this.pendingDeckDeletes.has(deckId)) return false;
     const subtreeIds = new Set(subtree.map((d) => d.id));
     const cards = [...this.cards.values()].filter((c) => subtreeIds.has(c.deckId));
-    const noteIds = new Set(cards.map((c) => c.noteId));
+    // Cards owned by the subtree but claimed by a filtered deck outside
+    // it: their deckId is the outside deck, so the filter above misses
+    // them, and deleting without them would leave a dead odid (#135).
+    // They stay live in that deck during the window and are resolved at
+    // finalize (deleted with the deck) or cancel (restored to the deck).
+    const claimedCards = [...this.cards.values()].filter(
+      (c) => c.odid !== undefined && subtreeIds.has(c.odid) && !subtreeIds.has(c.deckId),
+    );
+    const noteIds = new Set([...cards, ...claimedCards].map((c) => c.noteId));
     const notes = [...noteIds].map((id) => this.notes.get(id)).filter((n): n is Note => !!n);
     const deletedCardIds: number[] = [];
     const orphanedNoteIds: number[] = [];
@@ -1848,6 +1872,7 @@ export class Collection {
       decks: subtree.map((d) => CLONE(d)),
       cards: cards.map((c) => CLONE(c)),
       notes: notes.map((n) => CLONE(n)),
+      claimedCards: claimedCards.map((c) => CLONE(c)),
       deletedCardIds,
       orphanedNoteIds,
     };
@@ -1866,6 +1891,17 @@ export class Collection {
           // Cards still in the deck after emptyFiltered are the ones this
           // delete destroys; a filtered deck's cards returned home instead.
           for (const c of [...this.cards.values()].filter((c) => c.deckId === d.id)) {
+            // A card claimed by this deck whose home deck has its own
+            // pending delete belongs to that delete, not this one (#135
+            // review): the owning delete resolves it at finalize (deleted
+            // with the deck) or cancel (restored home / to this deck).
+            // Sweeping it here would remove it from the live maps while
+            // the owning delete's finalize looks it up by a deck uid this
+            // pending does not hold, so the card would vanish with no
+            // delete event and no journal removal. Deleting a filtered
+            // deck never deletes cards, so leaving it claimed is the
+            // correct no-op for this delete.
+            if (c.odid !== undefined && this.pendingDeckDeletes.has(c.odid)) continue;
             deletedCardIds.push(c.id);
             this.remove('cards', c.id, { journal: false });
           }
@@ -1911,12 +1947,49 @@ export class Collection {
       'Restore deck',
       () => {
         for (const deck of pending.decks) this.restoreRecord('decks', deck);
-        for (const card of pending.cards) this.restoreRecord('cards', card);
+        // A card this delete never removed that is missing live was deleted
+        // outright during the window (or by another delete that finalized
+        // first — #135 review: overlapping deletes, finalize-home then
+        // cancel-filtered). Deletion is final; restoring it would
+        // resurrect a card that already has a delete event.
+        for (const card of pending.cards) {
+          if (!this.cards.has(card.id) && this.hasManualDeleteEvent(card.uid)) continue;
+          this.restoreRecord('cards', card);
+        }
+        // Claimed cards (#135) stayed live during the window, so unlike
+        // the subtree cards they may have been acted on: re-homed, emptied
+        // out of their filtered deck, or deleted outright.
+        // - Deleted during the window: deletion is final; restoring it
+        //   would resurrect a card that already has a delete event.
+        // - Re-homed to a surviving deck: it belongs there now; leave it.
+        // - Still owned by this subtree: put it back where the snapshot
+        //   had it — the filtered deck it was claimed by — unless that
+        //   deck was itself deleted during the window, in which case it
+        //   returns home (the home deck was just restored above).
+        //   A card already sitting in that placement is left alone, so a
+        //   review answered during the window keeps its scheduling.
+        const subtreeIds = new Set(pending.decks.map((d) => d.id));
+        for (const snap of pending.claimedCards ?? []) {
+          const live = this.cards.get(snap.id);
+          if (!live) continue;
+          const homeId = live.odid ?? live.deckId;
+          if (homeId === undefined || !subtreeIds.has(homeId)) continue;
+          const target = this.decks.has(snap.deckId) ? CLONE(snap) : this.returnHome(CLONE(snap));
+          // Displacement is a deckId/odid change (emptied, or re-claimed
+          // by another deck); odue alone is not compared, so a review
+          // answered during the window keeps its scheduling.
+          if (live.deckId !== target.deckId || live.odid !== target.odid) {
+            this.put('cards', target);
+          }
+        }
         // A note that still exists live was never removed: a surviving
         // card references it. It needs no restoring, and restoring it
         // would clobber an edit made through that card during the window.
+        // A note with no live card left referencing it was orphaned by a
+        // delete that finalized first; restoring it would bring back a
+        // note with no cards.
         for (const note of pending.notes) {
-          if (!this.notes.has(note.id)) this.restoreRecord('notes', note);
+          if (!this.notes.has(note.id) && this.cardsByNote.get(note.id)?.length) this.restoreRecord('notes', note);
         }
       },
       { undoable: false },
@@ -1929,6 +2002,14 @@ export class Collection {
     if (!live || JSON.stringify(live) !== JSON.stringify(snapshot)) {
       this.put(store, CLONE(snapshot));
     }
+  }
+
+  /** True when a manual 'delete' event already exists for this card uid: the card was deleted outright (or by another finalized deck delete) and a cancel must not resurrect it. */
+  private hasManualDeleteEvent(cardUid: string): boolean {
+    for (const event of this.events.values()) {
+      if (event.cardUid === cardUid && event.manual?.action === 'delete') return true;
+    }
+    return false;
   }
 
   private persistPendingDeckDeletes() {
@@ -1973,6 +2054,46 @@ export class Collection {
           });
           this.recordManualEvent(CLONE(c), CLONE(c), { action: 'delete' }, pending.deletedAt, revlog, deckUid);
           this.journalRemoval('cards', c.id, c.uid);
+        }
+        // Claimed cards (#135): owned by the deleted subtree but still live
+        // in a filtered deck outside it. Each one that still belongs to
+        // the subtree is deleted exactly like a subtree card — same manual
+        // delete event shape, same occurredAt, same journal removal — so
+        // replay and the sync transport see nothing different from a
+        // delete performed at confirm time. A card the user re-homed during
+        // the window (its odid now points at a surviving deck) survives,
+        // and one emptied into its dead home deck during the window is
+        // deleted too: it has no home left.
+        const subtreeIds = new Set(pending.decks.map((d) => d.id));
+        const claimedNoteIds = new Set<number>();
+        for (const snap of (pending.claimedCards ?? []).slice().sort((a, b) => a.uid.localeCompare(b.uid))) {
+          const live = this.cards.get(snap.id);
+          if (!live) continue;
+          const homeId = live.odid ?? live.deckId;
+          if (homeId === undefined || !subtreeIds.has(homeId)) continue;
+          const deckUid = deckUidById.get(snap.odid ?? snap.deckId);
+          if (!deckUid) continue;
+          claimedNoteIds.add(live.noteId);
+          const revlog = this.addRevlog({
+            cardId: snap.id,
+            occurredAt: pending.deletedAt,
+            ease: 0,
+            ivl: 0,
+            lastIvl: snap.ivl,
+            factor: 0,
+            time: 0,
+            type: RevlogType.Manual,
+          });
+          this.recordManualEvent(CLONE(snap), CLONE(snap), { action: 'delete' }, pending.deletedAt, revlog, deckUid);
+          this.remove('cards', live.id, { journal: false });
+          this.journalRemoval('cards', live.id, live.uid);
+        }
+        for (const nid of claimedNoteIds) {
+          if (this.cardsByNote.get(nid)?.length) continue;
+          const note = pending.notes.find((n) => n.id === nid) ?? this.notes.get(nid);
+          if (!note) continue;
+          this.remove('notes', nid, { journal: false });
+          this.journalRemoval('notes', nid, note.uid);
         }
         for (const nid of pending.orphanedNoteIds) {
           const note = pending.notes.find((n) => n.id === nid);
@@ -2472,6 +2593,12 @@ export class Collection {
 
   private returnHome(c: Card): Card {
     if (c.odid === undefined) return c;
+    // The home deck is gone from the live maps (a pending delete removed
+    // it and the delete has not finalized or been cancelled yet): leaving
+    // the card in the filtered deck beats stranding it in a deck that does
+    // not exist (#135). The pending delete resolves the card at
+    // finalize (deleted with the deck) or cancel (restored to the deck).
+    if (!this.decks.has(c.odid)) return c;
     const next = { ...c, deckId: c.odid };
     if (c.odue !== undefined) next.due = c.odue;
     delete next.odid;

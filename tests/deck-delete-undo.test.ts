@@ -45,6 +45,25 @@ async function makeNestedFiltered(persistence = new MemoryPersistence()) {
   return { col, parent: col.deckByName('Lang')!, words, cram };
 }
 
+// Filtered deck OUTSIDE the deleted subtree claiming cards from
+// Lang::Words: the #135 hole. Deleting Words must not leave those cards
+// with a dead odid, and emptying Cram afterwards must not strand them.
+async function makeOutsideFiltered(persistence = new MemoryPersistence()) {
+  const col = new Collection(persistence);
+  col.clock = () => T0;
+  await col.load();
+  const words = col.getOrCreateDeck('Lang::Words');
+  for (let i = 0; i < 3; i++) col.addNote(NT_BASIC, [`q${i}`, `a${i}`], [], words.id);
+  const cram = col.createFiltered('Cram', { search: 'q0 or q1', limit: 10, order: 'added', reschedule: true });
+  expect([...col.cards.values()].filter((c) => c.deckId === cram.id)).toHaveLength(2);
+  return { col, words, cram };
+}
+
+/** Cards whose current deck no longer exists: invisible to study, counts and the tree. (A dead odid with a live deckId is the expected pending-window state for a claimed card; it is resolved at finalize/cancel, and returnHome refuses to strand it meanwhile. During a double-pending window — home deck and outside filtered deck both pending — a claimed card also transiently sits in the pending-deleted filtered deck; that resolves with the home delete and is not counted as stranded by the settled-state assertions below.) */
+function stranded(col: Collection) {
+  return [...col.cards.values()].filter((c) => !col.decks.has(c.deckId));
+}
+
 describe('deck delete undo', () => {
   beforeEach(() => {
     vi.useFakeTimers();
@@ -295,6 +314,199 @@ describe('deck delete undo', () => {
     expect(reloaded.cards.size).toBe(0);
     expect(deleteEvents(reloaded)).toHaveLength(2);
     expect(reloaded.cancelDeckDelete(deck.id)).toBe(false);
+  });
+
+  it('deleting a home deck deletes cards claimed by an outside filtered deck; none strand', async () => {
+    const persistence = new MemoryPersistence();
+    const { col, words, cram } = await makeOutsideFiltered(persistence);
+
+    expect(col.beginDeckDelete(words.id)).toBe(true);
+    // During the window the claimed cards stay visible in the outside
+    // filtered deck: the delete is not real yet. Their odid points at the
+    // pending-deleted deck, which is the expected window state — they are
+    // still reachable through their (live) deckId.
+    const claimed = [...col.cards.values()].filter((c) => c.deckId === cram.id);
+    expect(claimed).toHaveLength(2);
+    expect(claimed.every((c) => c.odid === words.id)).toBe(true);
+    expect(stranded(col)).toHaveLength(0);
+
+    expect(col.finalizeDeckDelete(words.id)).toBe(true);
+    expect(col.cards.size).toBe(0);
+    expect(col.notes.size).toBe(0); // the claimed cards' notes orphan with them
+    expect(deleteEvents(col)).toHaveLength(3);
+    expect(col.pendingChanges(50).filter((c) => c.store === 'cards' && c.data === null)).toHaveLength(3);
+    expect(col.pendingChanges(50).filter((c) => c.store === 'notes' && c.data === null)).toHaveLength(3);
+    // Emptying the outside filtered deck afterwards has nothing to strand.
+    col.emptyFiltered(cram.id);
+    expect(stranded(col)).toHaveLength(0);
+
+    await col.flush();
+    const reloaded = new Collection(persistence);
+    reloaded.clock = () => T0;
+    await reloaded.load();
+    expect(reloaded.cards.size).toBe(0);
+    expect(deleteEvents(reloaded)).toHaveLength(3);
+  });
+
+  it('cancel restores cards claimed by an outside filtered deck to that deck', async () => {
+    const { col, words, cram } = await makeOutsideFiltered();
+    expect(col.beginDeckDelete(words.id)).toBe(true);
+    expect(col.cancelDeckDelete(words.id)).toBe(true);
+    const claimed = [...col.cards.values()].filter((c) => c.deckId === cram.id);
+    expect(claimed).toHaveLength(2);
+    expect(claimed.every((c) => c.odid === words.id)).toBe(true);
+    expect(col.cards.size).toBe(3);
+    expect(stranded(col)).toHaveLength(0);
+  });
+
+  it('emptying the outside filtered deck during the window does not strand its cards', async () => {
+    const { col, words, cram } = await makeOutsideFiltered();
+    expect(col.beginDeckDelete(words.id)).toBe(true);
+    col.emptyFiltered(cram.id);
+    // The home deck is gone from the live maps, so return-home has nowhere
+    // to go: the cards stay claimed instead of stranding in a dead deck.
+    expect([...col.cards.values()].filter((c) => c.deckId === cram.id)).toHaveLength(2);
+    expect(stranded(col)).toHaveLength(0);
+
+    // Cancel puts everything back where it was.
+    expect(col.cancelDeckDelete(words.id)).toBe(true);
+    expect([...col.cards.values()].filter((c) => c.deckId === cram.id)).toHaveLength(2);
+
+    // Finalize instead: the claimed cards are deleted with the deck.
+    expect(col.beginDeckDelete(words.id)).toBe(true);
+    col.emptyFiltered(cram.id);
+    expect(col.finalizeDeckDelete(words.id)).toBe(true);
+    expect(col.cards.size).toBe(0);
+    expect(deleteEvents(col)).toHaveLength(3);
+    expect(stranded(col)).toHaveLength(0);
+  });
+
+  it('a claimed card re-homed during the window survives finalize', async () => {
+    const { col, words, cram } = await makeOutsideFiltered();
+    const other = col.getOrCreateDeck('Other');
+    const claimed = [...col.cards.values()].filter((c) => c.deckId === cram.id);
+    expect(col.beginDeckDelete(words.id)).toBe(true);
+    col.setDeck([claimed[0].id], other.id); // re-home: odid now points at Other
+    expect(col.finalizeDeckDelete(words.id)).toBe(true);
+    expect(col.cards.size).toBe(1);
+    expect(col.cards.get(claimed[0].id)?.odid).toBe(other.id);
+    expect(col.cards.get(claimed[0].id)?.deckId).toBe(cram.id);
+    expect(deleteEvents(col)).toHaveLength(2);
+    expect(stranded(col)).toHaveLength(0);
+  });
+
+  it('a delete interrupted by reload finalizes the outside-claimed cards too', async () => {
+    const persistence = new MemoryPersistence();
+    const { col, words } = await makeOutsideFiltered(persistence);
+    expect(col.beginDeckDelete(words.id)).toBe(true);
+    await col.flush();
+    // The app is killed before the window expires: no timer fires.
+    const reloaded = new Collection(persistence);
+    reloaded.clock = () => T0;
+    await reloaded.load();
+    expect(reloaded.cards.size).toBe(0);
+    expect(reloaded.notes.size).toBe(0);
+    expect(deleteEvents(reloaded)).toHaveLength(3);
+    expect(stranded(reloaded)).toHaveLength(0);
+  });
+
+  it('deleteDeck (immediate path) deletes cards claimed by an outside filtered deck', async () => {
+    const { col, words, cram } = await makeOutsideFiltered();
+    col.deleteDeck(words.id);
+    expect(col.cards.size).toBe(0);
+    expect(col.notes.size).toBe(0);
+    expect(deleteEvents(col)).toHaveLength(3);
+    col.emptyFiltered(cram.id);
+    expect(stranded(col)).toHaveLength(0);
+  });
+
+  it('overlapping deletes: deleting the outside filtered deck while the home delete is pending loses nothing (#135 review)', async () => {
+    const { col, words, cram } = await makeOutsideFiltered();
+    expect(col.beginDeckDelete(words.id)).toBe(true);
+    expect(col.beginDeckDelete(cram.id)).toBe(true);
+    // The filtered deck's begin must not sweep the claimed cards into its
+    // own delete: their home deck's pending delete owns them, and deleting
+    // a filtered deck never deletes cards. They stay live in the filtered
+    // deck (whose deck record is itself pending-deleted — the transient
+    // double-pending state, resolved when the home delete finalizes or
+    // cancels) with their odid intact.
+    const stillClaimed = [...col.cards.values()].filter((c) => c.deckId === cram.id);
+    expect(stillClaimed).toHaveLength(2);
+    expect(stillClaimed.every((c) => c.odid === words.id)).toBe(true);
+    expect(deleteEvents(col)).toHaveLength(0);
+
+    expect(col.cancelDeckDelete(words.id)).toBe(true);
+    // Home restored, and the filtered deck is gone, so the claimed cards
+    // return home instead of to the deleted deck.
+    expect(col.cards.size).toBe(3);
+    expect([...col.cards.values()].filter((c) => c.deckId === words.id)).toHaveLength(3);
+    expect(deleteEvents(col)).toHaveLength(0);
+    expect(stranded(col)).toHaveLength(0);
+
+    expect(col.finalizeDeckDelete(cram.id)).toBe(true);
+    expect(col.cards.size).toBe(3);
+    expect(deleteEvents(col)).toHaveLength(0);
+    expect(stranded(col)).toHaveLength(0);
+  });
+
+  it('overlapping deletes interrupted by reload finalize both, with a delete event per card (#135 review)', async () => {
+    const persistence = new MemoryPersistence();
+    const { col, words, cram } = await makeOutsideFiltered(persistence);
+    expect(col.beginDeckDelete(words.id)).toBe(true);
+    expect(col.beginDeckDelete(cram.id)).toBe(true);
+    await col.flush();
+    // The app is killed before either window expires: no timer fires.
+    const reloaded = new Collection(persistence);
+    reloaded.clock = () => T0;
+    await reloaded.load();
+    expect(reloaded.cards.size).toBe(0);
+    expect(reloaded.notes.size).toBe(0);
+    // Home card + both claimed cards each record a delete event.
+    expect(deleteEvents(reloaded)).toHaveLength(3);
+    expect(stranded(reloaded)).toHaveLength(0);
+  });
+
+  it('overlapping deletes expiring on their own delete the claimed cards with events (#135 review)', async () => {
+    const { col, words, cram } = await makeOutsideFiltered();
+    expect(col.beginDeckDelete(words.id)).toBe(true);
+    expect(col.beginDeckDelete(cram.id)).toBe(true);
+    vi.advanceTimersByTime(DELETE_UNDO_MS);
+    expect(col.cards.size).toBe(0);
+    expect(col.notes.size).toBe(0);
+    expect(deleteEvents(col)).toHaveLength(3);
+    expect(stranded(col)).toHaveLength(0);
+  });
+
+  it('finalizing the home delete then cancelling the filtered delete does not resurrect the claimed cards (#135 review)', async () => {
+    const { col, words, cram } = await makeOutsideFiltered();
+    expect(col.beginDeckDelete(words.id)).toBe(true);
+    expect(col.beginDeckDelete(cram.id)).toBe(true);
+    expect(col.finalizeDeckDelete(words.id)).toBe(true);
+    // The claimed cards were deleted with the home deck.
+    expect(col.cards.size).toBe(0);
+    expect(deleteEvents(col)).toHaveLength(3);
+    expect(col.cancelDeckDelete(cram.id)).toBe(true);
+    // Cancelling the filtered delete restores the deck, not cards another
+    // delete already deleted with events.
+    expect(col.decks.has(cram.id)).toBe(true);
+    expect(col.cards.size).toBe(0);
+    expect(col.notes.size).toBe(0);
+    expect(deleteEvents(col)).toHaveLength(3);
+    expect(stranded(col)).toHaveLength(0);
+  });
+
+  it('cancelling both overlapping deletes restores the claimed cards to the filtered deck (#135 review)', async () => {
+    const { col, words, cram } = await makeOutsideFiltered();
+    expect(col.beginDeckDelete(words.id)).toBe(true);
+    expect(col.beginDeckDelete(cram.id)).toBe(true);
+    expect(col.cancelDeckDelete(cram.id)).toBe(true);
+    expect(col.cancelDeckDelete(words.id)).toBe(true);
+    const claimed = [...col.cards.values()].filter((c) => c.deckId === cram.id);
+    expect(claimed).toHaveLength(2);
+    expect(claimed.every((c) => c.odid === words.id)).toBe(true);
+    expect(col.cards.size).toBe(3);
+    expect(deleteEvents(col)).toHaveLength(0);
+    expect(stranded(col)).toHaveLength(0);
   });
 
   it('the deck menu wires delete to begin/cancel, never to the generic undo stack', () => {
