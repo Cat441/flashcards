@@ -509,6 +509,82 @@ describe('deck delete undo', () => {
     expect(stranded(col)).toHaveLength(0);
   });
 
+  // A sync pull landing inside the delete window (#64): the remote deck
+  // doc was pushed before the delete, so the pull delivers it while the
+  // row is gone from the live maps and the delete is not final yet. The
+  // pull must not resurrect the deck, and the next push must carry the
+  // deletion (with a tombstone), not an upsert of the resurrected row.
+  it('a pull inside the delete window does not resurrect the deck (#64)', async () => {
+    const { col, deck, parent } = await make();
+    const deckRow = { ...col.decks.get(deck.id)! };
+    expect(col.beginDeckDelete(deck.id)).toBe(true);
+    expect(col.decks.has(deck.id)).toBe(false);
+
+    col.beginRemoteApply();
+    expect(col.applyFirestoreRecord('decks', deckRow as unknown as Record<string, unknown>)).toBe(false);
+    col.endRemoteApply();
+    expect(col.decks.has(deck.id)).toBe(false);
+
+    vi.advanceTimersByTime(DELETE_UNDO_MS);
+    expect(col.decks.has(deck.id)).toBe(false);
+    expect(col.peekDeletedUid('decks', deck.id)).toBe(deckRow.uid);
+    const changes = col.pendingChanges(50);
+    const deckChange = changes.filter((c) => c.key === `decks:${deck.id}`);
+    expect(deckChange).toHaveLength(1);
+    expect(deckChange[0].data).toBeNull();
+    expect(col.decks.has(parent.id)).toBe(true);
+  });
+
+  it('finalize removes a deck row resurrected during the window (#64)', async () => {
+    const { col, deck } = await make();
+    const deckRow = { ...col.decks.get(deck.id)! };
+    expect(col.beginDeckDelete(deck.id)).toBe(true);
+    // A row resurrected by a path the pull guard does not cover, put back
+    // straight into the live maps with no sync bookkeeping of its own.
+    col.decks.set(deck.id, deckRow);
+    expect(col.decks.has(deck.id)).toBe(true);
+
+    expect(col.finalizeDeckDelete(deck.id)).toBe(true);
+    expect(col.decks.has(deck.id)).toBe(false);
+    expect(col.peekDeletedUid('decks', deck.id)).toBe(deckRow.uid);
+    const changes = col.pendingChanges(50);
+    const deckChange = changes.filter((c) => c.key === `decks:${deck.id}`);
+    expect(deckChange).toHaveLength(1);
+    expect(deckChange[0].data).toBeNull();
+  });
+
+  it('deck with cards: a pull inside the window resurrects nothing after finalize (#64)', async () => {
+    const { col, deck } = await make();
+    const deckRow = { ...col.decks.get(deck.id)! };
+    const cardRows = [...col.cards.values()].map((c) => ({ ...c }));
+    expect(col.beginDeckDelete(deck.id)).toBe(true);
+    expect(col.cards.size).toBe(0);
+
+    // The pull delivers the remote deck doc and its card docs. The deck
+    // doc is skipped by the pending-delete guard; the card docs still
+    // materialise (the event log has no delete events yet), and finalize
+    // must remove them again.
+    col.beginRemoteApply();
+    expect(col.applyFirestoreRecord('decks', deckRow as unknown as Record<string, unknown>)).toBe(false);
+    for (const card of cardRows) {
+      expect(col.applyFirestoreRecord('cards', card as unknown as Record<string, unknown>)).toBe(true);
+    }
+    col.endRemoteApply();
+    expect(col.decks.has(deck.id)).toBe(false);
+    expect(col.cards.size).toBe(3);
+
+    vi.advanceTimersByTime(DELETE_UNDO_MS);
+    expect(col.decks.has(deck.id)).toBe(false);
+    expect(col.cards.size).toBe(0);
+    expect(deleteEvents(col)).toHaveLength(3);
+    const changes = col.pendingChanges(50);
+    const deckChange = changes.filter((c) => c.key === `decks:${deck.id}`);
+    expect(deckChange).toHaveLength(1);
+    expect(deckChange[0].data).toBeNull();
+    expect(changes.filter((c) => c.store === 'cards' && c.data === null)).toHaveLength(3);
+    expect(changes.filter((c) => c.store === 'cards' && c.data !== null)).toHaveLength(0);
+  });
+
   it('the deck menu wires delete to begin/cancel, never to the generic undo stack', () => {
     const detail = readFileSync(join(process.cwd(), 'src/ui/DeckDetail.tsx'), 'utf8');
     expect(detail).toContain('col.beginDeckDelete(d.id)');

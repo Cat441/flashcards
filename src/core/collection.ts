@@ -1126,6 +1126,9 @@ export class Collection {
    * when no local row exists, when its rev is newer, or on an equal rev
    * when its writer sorts after the local row's last writer. A local row with an unpushed
    * journal entry is never overwritten — the local edit wins until pushed.
+   * A deck doc for a deck inside its delete-Undo window is never applied:
+   * the row is gone from the live maps but the delete is not final yet,
+   * so the remote doc would resurrect it (#64).
    * Cards are special: the event log is authoritative for live cards, so a
    * card doc only materialises a missing row (fresh device) and is skipped
    * when the row exists or a delete event is in the log. Deck docs never
@@ -1136,6 +1139,17 @@ export class Collection {
     if (!['cards', 'notes', 'notetypes', 'decks', 'configs'].includes(store)) return false;
     const uid = data.uid as string | undefined;
     if (typeof uid !== 'string' || !uid) return false;
+    // A deck inside its delete-Undo window (#64): the row is gone from the
+    // live maps but the delete is not real until finalize, and the remote
+    // doc still exists (it was pushed before the delete). Applying it here
+    // would resurrect the deck mid-window, and finalize would never
+    // notice. After finalize the tombstone cleans up a late pull instead,
+    // so the guard only needs the pending snapshots.
+    if (store === 'decks') {
+      for (const pending of this.pendingDeckDeletes.values()) {
+        if (pending.decks.some((d) => d.uid === uid)) return false;
+      }
+    }
     if (store === 'cards') {
       const local = [...this.cards.values()].find((c) => c.uid === uid);
       if (local) return false;
@@ -2101,6 +2115,26 @@ export class Collection {
         }
         for (const d of pending.decks) {
           if (d.id !== DEFAULT_DECK_ID) this.journalRemoval('decks', d.id, d.uid);
+        }
+        // A sync pull inside the Undo window can resurrect rows this delete
+        // already removed (#64): the remote docs still exist (pushed before
+        // the delete), and a pulled record cannot tell a deleted row from a
+        // missing one. The sync side is already recorded above, so remove
+        // any resurrected row again, local-only, and the next push sees the
+        // deletion instead of an upsert. Only cards this delete actually
+        // destroyed (deletedCardIds) are re-removed: a card another pending
+        // delete owns, or one re-homed to a surviving deck during the
+        // window, is left alone.
+        for (const d of pending.decks) {
+          if (d.id === DEFAULT_DECK_ID) continue;
+          if (this.decks.has(d.id)) this.remove('decks', d.id, { journal: false });
+        }
+        for (const cid of pending.deletedCardIds) {
+          const live = this.cards.get(cid);
+          if (!live) continue;
+          const homeId = live.odid ?? live.deckId;
+          if (homeId === undefined || !subtreeIds.has(homeId)) continue;
+          this.remove('cards', cid, { journal: false });
         }
       },
       { undoable: false },
