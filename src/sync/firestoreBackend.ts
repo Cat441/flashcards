@@ -238,7 +238,7 @@ export class RealFirestoreBackend implements FirestoreBackend {
   }
 
   async queryCollection(collection: SyncCollectionName | 'counters', query: PageQuery): Promise<FirestoreDocSnapshot[]> {
-    const { collection: collectionRef, query: firestoreQuery, orderBy, startAfter, limit, getDocs, Timestamp, documentId } =
+    const { collection: collectionRef, query: firestoreQuery, orderBy, startAfter, startAt, limit, getDocs, Timestamp, documentId } =
       await import('firebase/firestore');
     const colRef = collectionRef(this.db, this.collectionPath(collection));
     const constraints: unknown[] = [orderBy('receivedAt'), orderBy(documentId())];
@@ -248,13 +248,24 @@ export class RealFirestoreBackend implements FirestoreBackend {
       // (dedup absorbs it) but is never skipped: startAfter compares the
       // (receivedAt, id) pair, and any later receivedAt sorts after the
       // truncated boundary regardless of id. A lookback restarts from the
-      // window's beginning (id ''); without one the cursor resumes
-      // exactly after its last doc, so pages always advance even when
-      // 500+ docs share one lookback window.
-      const afterId = query.lookbackMs > 0 ? '' : query.startAfter.id;
-      constraints.push(
-        startAfter(Timestamp.fromMillis(Math.max(0, query.startAfter.receivedAtMs - query.lookbackMs)), afterId),
-      );
+      // window's beginning; without one the cursor resumes exactly after
+      // its last doc, so pages always advance even when 500+ docs share
+      // one lookback window.
+      //
+      // The lookback restart must NOT pass '' as the documentId() value:
+      // the SDK resolves '' to the collection path itself and rejects the
+      // query ("... must result in a valid document path, but
+      // 'users/<uid>/<collection>' is not because it contains an odd
+      // number of segments", issue #138). A single-value startAt on
+      // receivedAt returns exactly the intended set instead (receivedAt
+      // >= boundary, any id) — the boundary docs re-deliver and dedup
+      // absorbs them.
+      const boundaryMs = Math.max(0, query.startAfter.receivedAtMs - query.lookbackMs);
+      if (query.lookbackMs > 0) {
+        constraints.push(startAt(Timestamp.fromMillis(boundaryMs)));
+      } else {
+        constraints.push(startAfter(Timestamp.fromMillis(query.startAfter.receivedAtMs), query.startAfter.id));
+      }
     }
     constraints.push(limit(query.limit));
     const snap = await getDocs(firestoreQuery(colRef, ...(constraints as never[]))).catch((error: unknown) => {
